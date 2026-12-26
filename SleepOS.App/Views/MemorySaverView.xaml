@@ -1,0 +1,103 @@
+<UserControl x:Class="SleepOS.App.Views.MemorySaverView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:SleepOS.App.Controls"
+             xmlns:vm="clr-namespace:SleepOS.App.ViewModels">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="26,22,26,30">
+            <Border Style="{StaticResource HeroCard}" Margin="0,0,0,16">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="MEMORY SAVER  •  OPT-IN PAGE PRIORITY" Style="{StaticResource KickerStyle}" Foreground="{DynamicResource AccentTextBrush}"/>
+                        <TextBlock Text="{Binding MemorySummaryText}" Style="{StaticResource PageTitleStyle}" Margin="0,4,0,0"/>
+                        <TextBlock Text="{Binding MemoryDetailSummaryText}" Style="{StaticResource PageSubtitleStyle}"/>
+                        <ProgressBar Style="{StaticResource ModernProgressBar}" Value="{Binding RamUsagePercentValue, Mode=OneWay}"
+                                     Maximum="100" Height="8" Margin="0,12,0,0" MaxWidth="520" HorizontalAlignment="Left"/>
+                        <WrapPanel Margin="0,14,0,0">
+                            <CheckBox Content="Enable Automatic Memory Saver"
+                                      IsChecked="{Binding AutomaticMemorySaverEnabled, Mode=OneWay}"
+                                      Command="{Binding ToggleAutomaticMemorySaverCommand}"
+                                      Style="{StaticResource ToggleSwitch}" Margin="0,0,16,4"/>
+                            <Button Content="Browse Apps in Process Manager" Style="{StaticResource BaseButton}"
+                                    Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:NavPageId.ProcessManager}" Margin="0,0,8,4"/>
+                            <Button Content="Save Rules" Style="{StaticResource PrimaryButton}"
+                                    Command="{Binding SaveMemorySaverRulesCommand}" Margin="0,0,0,4"/>
+                        </WrapPanel>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- Policy Configuration -->
+            <Border Style="{StaticResource GlassCard}" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="BEHAVIOR &amp; HONEST DIAGNOSTICS" Style="{StaticResource KickerStyle}"/>
+                    <TextBlock Text="How Memory Saver Works" Style="{StaticResource SectionHeadingStyle}" Margin="0,2,0,6"/>
+                    <TextBlock Text="{Binding MemorySaverStatus}" Style="{StaticResource BodyTextStyle}" Margin="0,0,0,10"/>
+                    <TextBlock Text="Memory Saver never suspends or kills processes and never uses placebo RAM cleaners. When enabled, SleepOS lowers Windows memory priority for opted-in idle background apps so Windows reclaims their pages first when needed."
+                               Style="{StaticResource CaptionTextStyle}" Margin="0,0,0,12"/>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="160"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="Aggressiveness" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                        <ComboBox Grid.Column="1" Style="{StaticResource ModernComboBox}"
+                                  ItemsSource="{Binding MemorySaverLevelOptions}"
+                                  SelectedItem="{Binding MemorySaverLevel, Mode=TwoWay}"
+                                  AutomationProperties.Name="Memory Saver aggressiveness"/>
+                        <TextBlock Grid.Column="2" Text="{Binding MemorySaverLevelDescription}" Style="{StaticResource CaptionTextStyle}"
+                                   VerticalAlignment="Center" Margin="12,0,0,0"/>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- Managed App Rules -->
+            <Border Style="{StaticResource GlassCard}">
+                <StackPanel>
+                    <TextBlock Text="OPT-IN APPLICATION RULES" Style="{StaticResource KickerStyle}"/>
+                    <TextBlock Text="Managed Applications" Style="{StaticResource SectionHeadingStyle}" Margin="0,2,0,10"/>
+                    <TextBlock Text="No applications added yet. Select background apps in Process Manager and click 'Add to Memory Saver'."
+                               Style="{StaticResource BodyTextStyle}"
+                               Visibility="{Binding ManagedApplications.Count, Converter={StaticResource IntToVisibility}, ConverterParameter=Invert}"/>
+                    <ItemsControl ItemsSource="{Binding ManagedApplications}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Style="{StaticResource InsetCard}" Margin="0,0,0,8">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel>
+                                            <CheckBox Content="{Binding ProcessName}" IsChecked="{Binding Enabled, Mode=TwoWay}"
+                                                      Style="{StaticResource ModernCheckBox}" FontWeight="SemiBold"/>
+                                            <TextBlock Text="{Binding ExecutablePath}" Style="{StaticResource CaptionTextStyle}"
+                                                       Margin="24,2,8,4" TextTrimming="CharacterEllipsis"/>
+                                            <CheckBox Content="Allow periodic working-set trim under high memory pressure"
+                                                      IsChecked="{Binding TrimWorkingSetOnHighMemory, Mode=TwoWay}"
+                                                      Style="{StaticResource ModernCheckBox}" FontSize="11.5" Margin="24,0,0,0"/>
+                                        </StackPanel>
+                                        <TextBlock Grid.Column="1" Text="Idle min:" Style="{StaticResource CaptionTextStyle}" VerticalAlignment="Center" Margin="8,0"/>
+                                        <ComboBox Grid.Column="2" Width="80" Style="{StaticResource ModernComboBox}" VerticalAlignment="Center"
+                                                  ItemsSource="{Binding DataContext.MemorySaverInactivityOptions, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                  SelectedItem="{Binding InactivityMinutes, Mode=TwoWay}"/>
+                                        <Button Grid.Column="3" Content="Remove" Style="{StaticResource DangerButton}" VerticalAlignment="Center" Margin="8,0,0,0"
+                                                Command="{Binding DataContext.RemoveMemorySaverRuleCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                CommandParameter="{Binding}"/>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

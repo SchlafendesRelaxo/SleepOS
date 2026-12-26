@@ -5,11 +5,10 @@ on:
     tags:
       - "v*"
 
-permissions:
-  contents: write
-
 jobs:
   release:
+    permissions:
+      contents: write
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -28,7 +27,8 @@ jobs:
       - name: Build installer and update packages
         shell: pwsh
         run: |
-          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          if ($version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') { throw "Invalid SemVer tag: $env:GITHUB_REF_NAME" }
           $publishDir = Join-Path $env:RUNNER_TEMP 'SleepOSPublish'
           $releaseDir = Join-Path $env:RUNNER_TEMP 'SleepOSReleases'
 

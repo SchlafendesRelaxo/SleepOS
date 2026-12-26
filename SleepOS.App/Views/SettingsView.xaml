@@ -1,0 +1,109 @@
+<UserControl x:Class="SleepOS.App.Views.SettingsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel x:Name="SettingsRoot" Margin="26,22,26,30">
+            <TextBlock Text="Settings" Style="{StaticResource PageTitleStyle}"/>
+            <TextBlock Text="Personalize SleepOS appearance, telemetry intervals, automation behavior, and updates."
+                       Style="{StaticResource PageSubtitleStyle}" Margin="0,4,0,16"/>
+
+            <TextBox x:Name="SettingsSearchBox" Style="{StaticResource ModernTextBox}" Height="38"
+                     TextChanged="SettingsSearchBox_TextChanged" Margin="0,0,0,16"
+                     AutomationProperties.Name="Search settings"
+                     ToolTip="Filter settings cards by keyword"/>
+
+            <!-- Appearance -->
+            <Border Style="{StaticResource GlassCard}" Tag="Appearance Color Mode Dark Light Accent Glass Backdrop Animations" Margin="0,0,0,12">
+                <StackPanel>
+                    <TextBlock Text="APPEARANCE &amp; GLASSMORPHISM" Style="{StaticResource KickerStyle}" Margin="0,0,0,10"/>
+
+                    <Grid Margin="0,0,0,12">
+                        <StackPanel>
+                            <TextBlock Text="Color Mode" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                            <TextBlock Text="Switch between Deep Black/Anthracite Dark mode and clean Light mode." Style="{StaticResource CaptionTextStyle}"/>
+                        </StackPanel>
+                        <ComboBox Width="140" Style="{StaticResource ModernComboBox}" HorizontalAlignment="Right"
+                                  ItemsSource="{Binding ColorModeOptions}" SelectedItem="{Binding ColorMode, Mode=TwoWay}"/>
+                    </Grid>
+
+                    <Grid Margin="0,0,0,12">
+                        <StackPanel>
+                            <TextBlock Text="Accent Theme" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                            <TextBlock Text="Neon Purple (#A020F0), Electric Blue, or Emerald Mint." Style="{StaticResource CaptionTextStyle}"/>
+                        </StackPanel>
+                        <ComboBox Width="140" Style="{StaticResource ModernComboBox}" HorizontalAlignment="Right"
+                                  ItemsSource="{Binding AccentThemeOptions}" SelectedItem="{Binding AccentTheme, Mode=TwoWay}"/>
+                    </Grid>
+
+                    <CheckBox Content="Enable Windows 11 Mica / Glassmorphism surface depth"
+                              IsChecked="{Binding GlassBackdropEnabled, Mode=TwoWay}"
+                              Style="{StaticResource ToggleSwitch}" Margin="0,0,0,10"/>
+
+                    <CheckBox Content="Enable smooth page transitions"
+                              IsChecked="{Binding PageAnimationsEnabled, Mode=TwoWay}"
+                              Style="{StaticResource ToggleSwitch}"/>
+                </StackPanel>
+            </Border>
+
+            <!-- Monitoring & Automation -->
+            <Border Style="{StaticResource GlassCard}" Tag="Monitoring Refresh Interval Telemetry High CPU Tray Minimize Power Plan Restore" Margin="0,0,0,12">
+                <StackPanel>
+                    <TextBlock Text="MONITORING &amp; BEHAVIOR" Style="{StaticResource KickerStyle}" Margin="0,0,0,10"/>
+
+                    <Grid Margin="0,0,0,12">
+                        <StackPanel>
+                            <TextBlock Text="Telemetry Refresh Interval (seconds)" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                            <TextBlock Text="How frequently SleepOS samples CPU, RAM, GPU, disk, and network counters." Style="{StaticResource CaptionTextStyle}"/>
+                        </StackPanel>
+                        <ComboBox Width="110" Style="{StaticResource ModernComboBox}" HorizontalAlignment="Right"
+                                  ItemsSource="{Binding MetricsRefreshOptions}" SelectedItem="{Binding MetricsRefreshSeconds, Mode=TwoWay}"/>
+                    </Grid>
+
+                    <CheckBox Content="Automatic live telemetry refresh"
+                              IsChecked="{Binding AutoRefreshEnabled, Mode=OneWay}"
+                              Command="{Binding ToggleAutoRefreshCommand}"
+                              Style="{StaticResource ToggleSwitch}" Margin="0,0,0,10"/>
+
+                    <CheckBox Content="Automatic High CPU consumer analysis (>= 85%)"
+                              IsChecked="{Binding AutomaticHighCpuAnalysisEnabled, Mode=OneWay}"
+                              Command="{Binding ToggleAutomaticHighCpuAnalysisCommand}"
+                              Style="{StaticResource ToggleSwitch}" Margin="0,0,0,10"/>
+
+                    <CheckBox Content="Restore previous Windows power plan when SleepOS exits"
+                              IsChecked="{Binding RestorePowerPlanOnExit, Mode=TwoWay}"
+                              Style="{StaticResource ToggleSwitch}" Margin="0,0,0,10"/>
+
+                    <CheckBox Content="Minimize to system tray on close"
+                              IsChecked="{Binding MinimizeToTrayOnClose, Mode=TwoWay}"
+                              Style="{StaticResource ToggleSwitch}"/>
+                </StackPanel>
+            </Border>
+
+            <!-- Updates & Logs -->
+            <Border Style="{StaticResource GlassCard}" Tag="Updates Velopack GitHub Logs Diagnostics About Version Shortcuts" Margin="0,0,0,12">
+                <StackPanel>
+                    <TextBlock Text="UPDATES, LOGS &amp; ABOUT" Style="{StaticResource KickerStyle}" Margin="0,0,0,10"/>
+                    <TextBlock Text="{Binding ActiveVersion, StringFormat=SleepOS {0}}" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                    <TextBlock Text="{Binding UpdateStatus}" Style="{StaticResource BodyTextStyle}" Margin="0,4,0,10"/>
+                    <WrapPanel>
+                        <Button Content="Check for Updates" Style="{StaticResource PrimaryButton}" Command="{Binding UpdateAppCommand}" Margin="0,0,8,4"/>
+                        <Button Content="Open Diagnostic Logs" Style="{StaticResource BaseButton}" Command="{Binding OpenLogsFolderCommand}" Margin="0,0,0,4"/>
+                    </WrapPanel>
+                    <TextBlock Text="{Binding LogDirectoryPath, StringFormat=Logs: {0}}" Style="{StaticResource CaptionTextStyle}" Margin="0,8,0,0"/>
+                </StackPanel>
+            </Border>
+
+            <!-- Keyboard Shortcuts -->
+            <Border Style="{StaticResource GlassCard}" Tag="Keyboard Shortcuts Command Palette Hotkeys">
+                <StackPanel>
+                    <TextBlock Text="KEYBOARD SHORTCUTS" Style="{StaticResource KickerStyle}" Margin="0,0,0,8"/>
+                    <TextBlock Text="Ctrl+K  —  Open Global Command Palette" Style="{StaticResource BodyTextStyle}"/>
+                    <TextBlock Text="Ctrl+1 .. Ctrl+9  —  Jump directly to primary pages" Style="{StaticResource BodyTextStyle}" Margin="0,3,0,0"/>
+                    <TextBlock Text="Ctrl+,  —  Open Settings" Style="{StaticResource BodyTextStyle}" Margin="0,3,0,0"/>
+                    <TextBlock Text="F5  —  Refresh live system telemetry" Style="{StaticResource BodyTextStyle}" Margin="0,3,0,0"/>
+                    <TextBlock Text="Ctrl+Shift+G  —  Toggle Gaming Mode" Style="{StaticResource BodyTextStyle}" Margin="0,3,0,0"/>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

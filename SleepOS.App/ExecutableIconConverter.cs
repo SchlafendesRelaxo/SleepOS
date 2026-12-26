@@ -24,6 +24,12 @@ public sealed class ExecutableIconConverter : IValueConverter
             return FallbackIcon;
         }
 
+        // Prevent unintended SMB/NTLM network stalls on UNC paths.
+        if (path.StartsWith(@"\\", StringComparison.Ordinal))
+        {
+            return FallbackIcon;
+        }
+
         return Icons.Count < MaximumCachedIcons ? Icons.GetOrAdd(path, LoadIcon) : LoadIcon(path);
     }
 
@@ -34,6 +40,11 @@ public sealed class ExecutableIconConverter : IValueConverter
     {
         try
         {
+            if (!File.Exists(path))
+            {
+                return FallbackIcon;
+            }
+
             using var icon = Icon.ExtractAssociatedIcon(path);
             return icon is null ? FallbackIcon : CreateBitmap(icon);
         }

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using SleepOS.Core;
@@ -21,12 +22,12 @@ public static class SystemReportBuilder
         if (snapshot.Metrics is { } m)
         {
             sb.AppendLine("## Live System Telemetry");
-            sb.AppendLine($"- **CPU Usage:** {(m.CpuUsagePercent is { } cpu ? $"{cpu:F1}%" : "Unavailable")}");
-            sb.AppendLine($"- **CPU Temp:** {(m.CpuTemperatureC is { } ct ? $"{ct:F1} °C ({m.CpuTemperatureSource})" : "Unavailable")}");
-            sb.AppendLine($"- **GPU Usage:** {(m.GpuUsagePercent is { } gpu ? $"{gpu:F1}% ({m.GpuTelemetrySource ?? "Windows"})" : "Unavailable")}");
-            sb.AppendLine($"- **GPU Temp:** {(m.GpuTemperatureC is { } gt ? $"{gt:F1} °C" : "Unavailable")}");
-            sb.AppendLine($"- **VRAM:** {(m.VramUsedGb is { } vu && m.TotalVramGb is { } vt ? $"{vu:F2} / {vt:F2} GB" : m.VramUsedGb is { } vuOnly ? $"{vuOnly:F2} GB used" : "Unavailable")}");
-            sb.AppendLine($"- **RAM:** {(m.RamUsedGb is { } ru && m.TotalRamGb is { } rt ? $"{ru:F2} / {rt:F2} GB" : "Unavailable")}");
+            sb.AppendLine($"- **CPU Usage:** {(m.CpuUsagePercent is { } cpu ? $"{cpu.ToString("F1", CultureInfo.InvariantCulture)}%" : "Unavailable")}");
+            sb.AppendLine($"- **CPU Temp:** {(m.CpuTemperatureC is { } ct ? $"{ct.ToString("F1", CultureInfo.InvariantCulture)} °C ({m.CpuTemperatureSource})" : "Unavailable")}");
+            sb.AppendLine($"- **GPU Usage:** {(m.GpuUsagePercent is { } gpu ? $"{gpu.ToString("F1", CultureInfo.InvariantCulture)}% ({m.GpuTelemetrySource ?? "Windows"})" : "Unavailable")}");
+            sb.AppendLine($"- **GPU Temp:** {(m.GpuTemperatureC is { } gt ? $"{gt.ToString("F1", CultureInfo.InvariantCulture)} °C" : "Unavailable")}");
+            sb.AppendLine($"- **VRAM:** {(m.VramUsedGb is { } vu && m.TotalVramGb is { } vt ? $"{vu.ToString("F2", CultureInfo.InvariantCulture)} / {vt.ToString("F2", CultureInfo.InvariantCulture)} GB" : m.VramUsedGb is { } vuOnly ? $"{vuOnly.ToString("F2", CultureInfo.InvariantCulture)} GB used" : "Unavailable")}");
+            sb.AppendLine($"- **RAM:** {(m.RamUsedGb is { } ru && m.TotalRamGb is { } rt ? $"{ru.ToString("F2", CultureInfo.InvariantCulture)} / {rt.ToString("F2", CultureInfo.InvariantCulture)} GB" : "Unavailable")}");
             sb.AppendLine($"- **System Uptime:** {m.UptimeText}");
             sb.AppendLine($"- **Processes / Threads / Handles:** {m.ActiveProcessCount} / {m.ThreadCount} / {m.HandleCount}");
             sb.AppendLine();

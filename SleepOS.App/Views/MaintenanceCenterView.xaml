@@ -1,0 +1,65 @@
+<UserControl x:Class="SleepOS.App.Views.MaintenanceCenterView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="26,22,26,30">
+            <Border Style="{StaticResource HeroCard}" Margin="0,0,0,16">
+                <StackPanel>
+                    <TextBlock Text="MAINTENANCE CENTER  •  OFFICIAL WINDOWS TOOLS &amp; EXPORT" Style="{StaticResource KickerStyle}" Foreground="{DynamicResource AccentTextBrush}"/>
+                    <TextBlock Text="Windows Care &amp; Diagnostics" Style="{StaticResource PageTitleStyle}" Margin="0,4,0,0"/>
+                    <TextBlock Text="Open native Windows maintenance consoles directly, export full system diagnostic reports, or restart File Explorer safely."
+                               Style="{StaticResource PageSubtitleStyle}"/>
+                </StackPanel>
+            </Border>
+
+            <!-- Exportable System Reports -->
+            <Border Style="{StaticResource GlassCard}" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="SYSTEM DIAGNOSTIC REPORTS" Style="{StaticResource KickerStyle}"/>
+                    <TextBlock Text="Export System Report" Style="{StaticResource SectionHeadingStyle}" Margin="0,2,0,4"/>
+                    <TextBlock Text="Exports real telemetry, storage, hardware inventory, benchmarks, and recent SleepOS operations."
+                               Style="{StaticResource BodyTextStyle}" Margin="0,0,0,12"/>
+                    <WrapPanel>
+                        <Button Content="Export Markdown (.md)" Style="{StaticResource PrimaryButton}"
+                                Command="{Binding ExportSystemReportCommand}" CommandParameter="Markdown" Margin="0,0,8,4"/>
+                        <Button Content="Export JSON (.json)" Style="{StaticResource BaseButton}"
+                                Command="{Binding ExportSystemReportCommand}" CommandParameter="JSON" Margin="0,0,8,4"/>
+                        <Button Content="Export Text (.txt)" Style="{StaticResource BaseButton}"
+                                Command="{Binding ExportSystemReportCommand}" CommandParameter="Text" Margin="0,0,0,4"/>
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- Official Windows Shortcuts -->
+            <Border Style="{StaticResource GlassCard}" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="WINDOWS SYSTEM CONSOLES" Style="{StaticResource KickerStyle}"/>
+                    <TextBlock Text="Launch Official Maintenance Settings" Style="{StaticResource SectionHeadingStyle}" Margin="0,2,0,12"/>
+                    <UniformGrid Columns="3">
+                        <Button Content="Windows Update" Style="{StaticResource BaseButton}" Command="{Binding OpenWindowsUpdateSettingsCommand}" Margin="0,0,8,8"/>
+                        <Button Content="Storage Sense" Style="{StaticResource BaseButton}" Command="{Binding OpenWindowsStorageSettingsCommand}" Margin="4,0,4,8"/>
+                        <Button Content="Power &amp; Sleep" Style="{StaticResource BaseButton}" Command="{Binding OpenWindowsPowerSettingsCommand}" Margin="8,0,0,8"/>
+                        <Button Content="Task Manager" Style="{StaticResource BaseButton}" Command="{Binding OpenWindowsTaskManagerCommand}" Margin="0,0,8,8"/>
+                        <Button Content="Device Manager" Style="{StaticResource BaseButton}" Command="{Binding OpenWindowsDeviceManagerCommand}" Margin="4,0,4,8"/>
+                        <Button Content="Disk Cleanup" Style="{StaticResource BaseButton}" Command="{Binding OpenWindowsDiskCleanupCommand}" Margin="8,0,0,8"/>
+                        <Button Content="Windows Security" Style="{StaticResource BaseButton}" Command="{Binding OpenWindowsDefenderSettingsCommand}" Margin="0,0,8,0"/>
+                        <Button Content="Display Settings" Style="{StaticResource BaseButton}" Command="{Binding OpenWindowsDisplaySettingsCommand}" Margin="4,0,4,0"/>
+                        <Button Content="System Information" Style="{StaticResource BaseButton}" Command="{Binding OpenWindowsSystemInfoCommand}" Margin="8,0,0,0"/>
+                    </UniformGrid>
+                </StackPanel>
+            </Border>
+
+            <!-- Quick Shell Actions -->
+            <Border Style="{StaticResource GlassCard}">
+                <StackPanel>
+                    <TextBlock Text="SHELL &amp; NETWORK RECOVERY" Style="{StaticResource KickerStyle}"/>
+                    <TextBlock Text="Safe Recovery Actions" Style="{StaticResource SectionHeadingStyle}" Margin="0,2,0,10"/>
+                    <WrapPanel>
+                        <Button Content="Flush DNS Cache" Style="{StaticResource BaseButton}" Command="{Binding ClearDnsCacheCommand}" Margin="0,0,8,4"/>
+                        <Button Content="Restart File Explorer" Style="{StaticResource DangerButton}" Command="{Binding RestartExplorerCommand}" Margin="0,0,0,4"/>
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

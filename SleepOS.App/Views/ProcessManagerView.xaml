@@ -1,0 +1,222 @@
+<UserControl x:Class="SleepOS.App.Views.ProcessManagerView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:SleepOS.App.Controls">
+    <Grid Margin="26,20,26,22">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Header + Stats -->
+        <Grid Grid.Row="0" Margin="0,0,0,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+                <TextBlock Text="PROCESS MANAGER" Style="{StaticResource KickerStyle}" Foreground="{DynamicResource AccentTextBrush}"/>
+                <TextBlock Text="Running Processes &amp; Priorities" Style="{StaticResource PageTitleStyle}" Margin="0,2,0,0"/>
+                <TextBlock Text="{Binding ProcessManagementStatus}" Style="{StaticResource PageSubtitleStyle}"/>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <Border Style="{StaticResource InsetCard}" Margin="0,0,8,0" Padding="12,8">
+                    <StackPanel>
+                        <TextBlock Text="SHOWN / TOTAL" Style="{StaticResource KickerStyle}"/>
+                        <TextBlock FontSize="15" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}">
+                            <Run Text="{Binding ShownProcessCount, Mode=OneWay}"/>
+                            <Run Text=" / "/>
+                            <Run Text="{Binding ManageableProcessCount, Mode=OneWay}"/>
+                        </TextBlock>
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource InsetCard}" Margin="0,0,10,0" Padding="12,8">
+                    <StackPanel>
+                        <TextBlock Text="PROTECTED" Style="{StaticResource KickerStyle}"/>
+                        <TextBlock Text="{Binding ProtectedProcessCount}" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource SuccessBrush}"/>
+                    </StackPanel>
+                </Border>
+                <Button Content="Refresh List" Style="{StaticResource PrimaryButton}" Command="{Binding ScanAllProcessesCommand}"/>
+            </StackPanel>
+        </Grid>
+
+        <!-- Search + Filter Chips + Sort -->
+        <Grid Grid.Row="1" Margin="0,0,0,10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBox Text="{Binding ProcessFilterText, UpdateSourceTrigger=PropertyChanged}"
+                     Style="{StaticResource ModernTextBox}" Height="36" Margin="0,0,10,0"
+                     AutomationProperties.Name="Search processes"
+                     ToolTip="Search by process name, PID, publisher, or executable path."/>
+            <ComboBox Grid.Column="1" Width="210" Height="36" Style="{StaticResource ModernComboBox}"
+                      ItemsSource="{Binding ProcessCategoryFilterOptions}"
+                      SelectedItem="{Binding ProcessCategoryFilter, Mode=TwoWay}"
+                      AutomationProperties.Name="Filter category" Margin="0,0,8,0"/>
+            <ComboBox Grid.Column="2" Width="135" Height="36" Style="{StaticResource ModernComboBox}"
+                      ItemsSource="{Binding ProcessSortOptions}"
+                      SelectedItem="{Binding ProcessSortBy, Mode=TwoWay}"
+                      AutomationProperties.Name="Sort processes"/>
+        </Grid>
+
+        <!-- Process List + Inspector -->
+        <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="12"/>
+                <ColumnDefinition Width="300"/>
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0" Style="{StaticResource GlassCard}" Padding="0" ClipToBounds="True">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <Border Background="{DynamicResource SurfaceSubtleBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}"
+                            BorderThickness="0,0,0,1" Padding="14,9">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="32"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="72"/>
+                                <ColumnDefinition Width="84"/>
+                                <ColumnDefinition Width="72"/>
+                                <ColumnDefinition Width="90"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="1" Text="PROCESS" Style="{StaticResource KickerStyle}"/>
+                            <TextBlock Grid.Column="2" Text="PID" Style="{StaticResource KickerStyle}" TextAlignment="Right"/>
+                            <TextBlock Grid.Column="3" Text="RAM" Style="{StaticResource KickerStyle}" TextAlignment="Right"/>
+                            <TextBlock Grid.Column="4" Text="CPU" Style="{StaticResource KickerStyle}" TextAlignment="Right"/>
+                            <TextBlock Grid.Column="5" Text="PRIORITY" Style="{StaticResource KickerStyle}" TextAlignment="Right"/>
+                        </Grid>
+                    </Border>
+
+                    <ListView Grid.Row="1" ItemsSource="{Binding ManageableProcessesView}"
+                              SelectedItem="{Binding SelectedProcess, Mode=TwoWay}"
+                              Background="Transparent" BorderThickness="0"
+                              ItemContainerStyle="{StaticResource ModernListViewItem}"
+                              VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
+                        <ListView.ItemTemplate>
+                            <DataTemplate>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="32"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="72"/>
+                                        <ColumnDefinition Width="84"/>
+                                        <ColumnDefinition Width="72"/>
+                                        <ColumnDefinition Width="90"/>
+                                    </Grid.ColumnDefinitions>
+                                    <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                              IsEnabled="{Binding IsProtected, Converter={StaticResource BoolToVisibility}, ConverterParameter=Invert}"
+                                              Style="{StaticResource ModernCheckBox}" VerticalAlignment="Center"
+                                              Visibility="{Binding IsProtected, Converter={StaticResource BoolToVisibility}, ConverterParameter=Invert}"/>
+                                    <TextBlock Text="&#xE72E;" FontFamily="{StaticResource AppIconFontFamily}" FontSize="13"
+                                               Foreground="{DynamicResource SuccessBrush}" VerticalAlignment="Center"
+                                               Visibility="{Binding IsProtected, Converter={StaticResource BoolToVisibility}}"
+                                               ToolTip="{Binding ProtectionReason}"/>
+
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Image Width="22" Height="22" Margin="0,0,9,0"
+                                               Source="{Binding ExecutablePath, Converter={StaticResource ExecutableIconConverter}}"/>
+                                        <StackPanel>
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="12.5"
+                                                           Foreground="{DynamicResource TextPrimaryBrush}"/>
+                                                <Border Style="{StaticResource BadgePill}" Padding="5,1" Margin="6,0,0,0"
+                                                        Visibility="{Binding IsProtected, Converter={StaticResource BoolToVisibility}}">
+                                                    <TextBlock Text="PROTECTED" FontSize="8.5" FontWeight="Bold" Foreground="{DynamicResource SuccessBrush}"/>
+                                                </Border>
+                                                <Border Style="{StaticResource BadgePill}" Padding="5,1" Margin="6,0,0,0"
+                                                        Visibility="{Binding HasEcoQoS, Converter={StaticResource BoolToVisibility}}">
+                                                    <TextBlock Text="EcoQoS" FontSize="8.5" FontWeight="Bold" Foreground="{DynamicResource AccentTextBrush}"/>
+                                                </Border>
+                                            </StackPanel>
+                                            <TextBlock Text="{Binding ProductDescription}" Style="{StaticResource CaptionTextStyle}"
+                                                       TextTrimming="CharacterEllipsis" MaxWidth="360"/>
+                                        </StackPanel>
+                                    </StackPanel>
+
+                                    <TextBlock Grid.Column="2" Text="{Binding ProcessId}" Style="{StaticResource CaptionTextStyle}"
+                                               TextAlignment="Right" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="3" Text="{Binding MemoryMb, StringFormat={}{0:F1} MB}"
+                                               Foreground="{DynamicResource AccentTextBrush}" FontWeight="SemiBold"
+                                               TextAlignment="Right" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="4" Text="{Binding CpuUsagePercent, StringFormat={}{0:F1}%, TargetNullValue=—}"
+                                               Style="{StaticResource CaptionTextStyle}" TextAlignment="Right" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="5" Text="{Binding Priority}" Style="{StaticResource CaptionTextStyle}"
+                                               TextAlignment="Right" VerticalAlignment="Center"/>
+                                </Grid>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                </Grid>
+            </Border>
+
+            <!-- Details Inspector -->
+            <Border Grid.Column="2" Style="{StaticResource GlassCard}">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel>
+                        <TextBlock Text="PROCESS INSPECTOR" Style="{StaticResource KickerStyle}"/>
+                        <TextBlock Text="Select a process to inspect details." Style="{StaticResource BodyTextStyle}" Margin="0,8,0,0"
+                                   Visibility="{Binding SelectedProcess, Converter={StaticResource NullToVisibility}, ConverterParameter=Invert}"/>
+
+                        <StackPanel Visibility="{Binding SelectedProcess, Converter={StaticResource NullToVisibility}}" Margin="0,8,0,0">
+                            <TextBlock Text="{Binding SelectedProcess.Name}" FontSize="17" FontWeight="Bold"
+                                       Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap"/>
+                            <TextBlock Text="{Binding SelectedProcess.ProductDescription}" Style="{StaticResource CaptionTextStyle}" Margin="0,2,0,10"/>
+
+                            <controls:StatusPill Text="Protected Process" Tone="Success" Margin="0,0,0,10"
+                                                 Visibility="{Binding SelectedProcess.IsProtected, Converter={StaticResource BoolToVisibility}}"/>
+                            <TextBlock Text="{Binding SelectedProcess.ProtectionReason}" Style="{StaticResource CaptionTextStyle}" Margin="0,0,0,10"
+                                       Visibility="{Binding SelectedProcess.IsProtected, Converter={StaticResource BoolToVisibility}}"/>
+
+                            <Border Style="{StaticResource InsetCard}" Margin="0,0,0,10">
+                                <StackPanel>
+                                    <TextBlock Text="{Binding SelectedProcess.ProcessId, StringFormat=PID: {0}}" Style="{StaticResource BodyTextStyle}"/>
+                                    <TextBlock Text="{Binding SelectedProcess.MemoryMb, StringFormat=Working Set: {0:F1} MB}" Style="{StaticResource BodyTextStyle}" Margin="0,3,0,0"/>
+                                    <TextBlock Text="{Binding SelectedProcess.PrivateMemoryMb, StringFormat=Private Bytes: {0:F1} MB}" Style="{StaticResource BodyTextStyle}" Margin="0,3,0,0"/>
+                                    <TextBlock Text="{Binding SelectedProcess.DiskIoText, StringFormat=Disk I/O: {0}}" Style="{StaticResource BodyTextStyle}" Margin="0,3,0,0"/>
+                                    <TextBlock Text="{Binding SelectedProcess.Priority, StringFormat=Priority: {0}}" Style="{StaticResource BodyTextStyle}" Margin="0,3,0,0"/>
+                                    <TextBlock Text="{Binding SelectedProcess.ThreadCount, StringFormat=Threads: {0}}" Style="{StaticResource BodyTextStyle}" Margin="0,3,0,0"/>
+                                    <TextBlock Text="{Binding SelectedProcess.HandleCount, StringFormat=Handles: {0}}" Style="{StaticResource BodyTextStyle}" Margin="0,3,0,0"/>
+                                </StackPanel>
+                            </Border>
+
+                            <TextBlock Text="Publisher (File Metadata)" Style="{StaticResource KickerStyle}"/>
+                            <TextBlock Text="{Binding SelectedProcess.Publisher}" Style="{StaticResource CaptionTextStyle}" Margin="0,2,0,8"/>
+
+                            <TextBlock Text="Executable Path" Style="{StaticResource KickerStyle}"/>
+                            <TextBlock Text="{Binding SelectedProcess.ExecutablePath}" Style="{StaticResource CaptionTextStyle}"
+                                       FontFamily="{StaticResource AppMonoFontFamily}" FontSize="10.5" Margin="0,2,0,8"/>
+
+                            <TextBlock Text="Guidance" Style="{StaticResource KickerStyle}"/>
+                            <TextBlock Text="{Binding SelectedProcess.RecommendationDetails}" Style="{StaticResource CaptionTextStyle}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+        </Grid>
+
+        <!-- Action Toolbar -->
+        <Border Grid.Row="3" Style="{StaticResource GlassCard}" Padding="14,12" Margin="0,12,0,0">
+            <WrapPanel>
+                <Button Content="Apply EcoQoS" Style="{StaticResource BaseButton}" Command="{Binding ApplyEfficiencyModeToSelectedCommand}" Margin="0,0,8,4"/>
+                <Button Content="Restore EcoQoS" Style="{StaticResource BaseButton}" Command="{Binding RestoreEfficiencyModeForSelectedCommand}" Margin="0,0,8,4"/>
+                <Button Content="BelowNormal" Style="{StaticResource BaseButton}" Command="{Binding SetSelectedProcessesToBelowNormalCommand}" Margin="0,0,8,4"/>
+                <Button Content="Normal" Style="{StaticResource BaseButton}" Command="{Binding SetSelectedProcessesToNormalCommand}" Margin="0,0,8,4"/>
+                <Button Content="AboveNormal" Style="{StaticResource BaseButton}" Command="{Binding SetSelectedProcessesToAboveNormalCommand}" Margin="0,0,8,4"/>
+                <Button Content="Restore Priority" Style="{StaticResource BaseButton}" Command="{Binding RestoreSelectedProcessPrioritiesCommand}" Margin="0,0,8,4"/>
+                <Button Content="Trim Working Set" Style="{StaticResource PrimaryButton}" Command="{Binding TrimSelectedProcessesMemoryCommand}" Margin="0,0,8,4"/>
+                <Button Content="Add to Memory Saver" Style="{StaticResource BaseButton}" Command="{Binding AddSelectedToMemorySaverCommand}" Margin="0,0,8,4"/>
+                <Button Content="Add to Games" Style="{StaticResource BaseButton}" Command="{Binding AddSelectedToGameProfilesCommand}" Margin="0,0,8,4"/>
+                <Button Content="End Task" Style="{StaticResource DangerButton}" Command="{Binding StopSelectedProcessesCommand}" Margin="0,0,0,4"/>
+            </WrapPanel>
+        </Border>
+    </Grid>
+</UserControl>

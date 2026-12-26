@@ -1,0 +1,115 @@
+<UserControl x:Class="SleepOS.App.Views.NetworkView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:SleepOS.App.Controls">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="26,22,26,30">
+            <Border Style="{StaticResource HeroCard}" Margin="0,0,0,16">
+                <StackPanel>
+                    <TextBlock Text="NETWORK DIAGNOSTICS  •  ON-DEMAND ICMP &amp; ADAPTERS" Style="{StaticResource KickerStyle}" Foreground="{DynamicResource AccentTextBrush}"/>
+                    <TextBlock Text="Latency, Jitter &amp; Adapter Inspector" Style="{StaticResource PageTitleStyle}" Margin="0,4,0,0"/>
+                    <TextBlock Text="Sends 5 ICMP echo probes only when you start a test. SleepOS never alters TCP/IP or network adapter registry settings."
+                               Style="{StaticResource PageSubtitleStyle}"/>
+
+                    <WrapPanel Margin="0,14,0,0" VerticalAlignment="Center">
+                        <TextBox Text="{Binding NetworkPingTarget, UpdateSourceTrigger=PropertyChanged}"
+                                 Style="{StaticResource ModernTextBox}" Width="240" Height="36"
+                                 AutomationProperties.Name="Ping target host" Margin="0,0,8,4">
+                            <TextBox.InputBindings>
+                                <KeyBinding Key="Return" Command="{Binding RunNetworkPingTestCommand}"/>
+                            </TextBox.InputBindings>
+                        </TextBox>
+                        <Button Content="Ping Test" Style="{StaticResource PrimaryButton}"
+                                Command="{Binding RunNetworkPingTestCommand}" Margin="0,0,8,4"/>
+                        <Button Content="1.1.1.1" Style="{StaticResource GhostButton}" Command="{Binding SetPingPresetCommand}" CommandParameter="1.1.1.1" Margin="0,0,4,4"/>
+                        <Button Content="8.8.8.8" Style="{StaticResource GhostButton}" Command="{Binding SetPingPresetCommand}" CommandParameter="8.8.8.8" Margin="0,0,8,4"/>
+                        <Button Content="Scan Adapters" Style="{StaticResource BaseButton}" Command="{Binding ScanNetworkAdaptersCommand}" Margin="0,0,8,4"/>
+                        <Button Content="Flush DNS Cache" Style="{StaticResource BaseButton}" Command="{Binding ClearDnsCacheCommand}" Margin="0,0,0,4"/>
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- Latency Summary -->
+            <UniformGrid Columns="3" Margin="0,0,0,14">
+                <Border Style="{StaticResource GlassCard}" Margin="0,0,8,0">
+                    <StackPanel>
+                        <TextBlock Text="AVERAGE LATENCY" Style="{StaticResource KickerStyle}"/>
+                        <TextBlock Text="{Binding NetworkAverageText}" Style="{StaticResource KpiValueStyle}" Margin="0,6,0,0"/>
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource GlassCard}" Margin="4,0">
+                    <StackPanel>
+                        <TextBlock Text="JITTER" Style="{StaticResource KickerStyle}"/>
+                        <TextBlock Text="{Binding NetworkJitterText}" Style="{StaticResource KpiValueStyle}" Margin="0,6,0,0"/>
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource GlassCard}" Margin="8,0,0,0">
+                    <StackPanel>
+                        <TextBlock Text="PACKET LOSS" Style="{StaticResource KickerStyle}"/>
+                        <TextBlock Text="{Binding NetworkPacketLossText}" Style="{StaticResource KpiValueStyle}" Margin="0,6,0,0"/>
+                    </StackPanel>
+                </Border>
+            </UniformGrid>
+
+            <!-- Probe Results -->
+            <Border Style="{StaticResource GlassCard}" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="{Binding NetworkPingStatus}" Style="{StaticResource BodyTextStyle}" Margin="0,0,0,10"/>
+                    <ItemsControl ItemsSource="{Binding NetworkPingSamples}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate><UniformGrid Columns="5"/></ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Style="{StaticResource InsetCard}" Margin="0,0,8,0">
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding Sequence, StringFormat=Probe #{0}}" Style="{StaticResource KickerStyle}"/>
+                                        <TextBlock Text="{Binding RoundtripDisplay}" FontSize="15" FontWeight="Bold"
+                                                   Foreground="{DynamicResource AccentTextBrush}" Margin="0,4,0,2"/>
+                                        <TextBlock Text="{Binding Status}" Style="{StaticResource CaptionTextStyle}"/>
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+
+            <!-- Adapters -->
+            <Border Style="{StaticResource GlassCard}">
+                <StackPanel>
+                    <TextBlock Text="NETWORK ADAPTERS" Style="{StaticResource KickerStyle}"/>
+                    <TextBlock Text="{Binding NetworkAdapterStatus}" Style="{StaticResource BodyTextStyle}" Margin="0,3,0,10"/>
+                    <ItemsControl ItemsSource="{Binding NetworkAdapters}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,1,0,0" Padding="0,10">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="200"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap"/>
+                                            <TextBlock Text="{Binding Type}" Style="{StaticResource CaptionTextStyle}"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Margin="12,0">
+                                            <TextBlock Text="{Binding Addresses, StringFormat=IP: {0}}" Style="{StaticResource CaptionTextStyle}"/>
+                                            <TextBlock Text="{Binding Gateway, StringFormat=Gateway: {0}}" Style="{StaticResource CaptionTextStyle}"/>
+                                            <TextBlock Text="{Binding DnsServers, StringFormat=DNS: {0}}" Style="{StaticResource CaptionTextStyle}"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2" HorizontalAlignment="Right">
+                                            <TextBlock Text="{Binding Status}" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" TextAlignment="Right"/>
+                                            <TextBlock Text="{Binding LinkSpeed}" Style="{StaticResource CaptionTextStyle}" TextAlignment="Right"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

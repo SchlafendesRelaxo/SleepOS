@@ -1,0 +1,180 @@
+<UserControl x:Class="SleepOS.App.Views.GamingOptimizerView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:SleepOS.App.Controls">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="26,22,26,30">
+            <Border Style="{StaticResource HeroCard}" Margin="0,0,0,16">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="GAMING OPTIMIZER  •  PROFILE ENGINE" Style="{StaticResource KickerStyle}" Foreground="{DynamicResource AccentTextBrush}"/>
+                        <TextBlock Text="Per-Game Profiles &amp; Session Tracking" Style="{StaticResource PageTitleStyle}" Margin="0,4,0,0"/>
+                        <TextBlock Text="Detect running games, scan Steam/Epic/GOG libraries read-only, and apply reversible background policies that restore automatically when play ends."
+                                   Style="{StaticResource PageSubtitleStyle}"/>
+                        <WrapPanel Margin="0,14,0,0">
+                            <Button Content="Scan Installed Games" Style="{StaticResource PrimaryButton}"
+                                    Command="{Binding DiscoverInstalledGamesCommand}" Margin="0,0,8,4"/>
+                            <Button Content="Add Game .exe Manually" Style="{StaticResource BaseButton}"
+                                    Command="{Binding AddGameFromFileCommand}" Margin="0,0,8,4"/>
+                            <CheckBox Content="Auto-detect running games" IsChecked="{Binding AutomaticGamingModeEnabled, Mode=OneWay}"
+                                      Command="{Binding ToggleAutomaticGamingModeCommand}"
+                                      Style="{StaticResource ToggleSwitch}" Margin="8,0,0,4"/>
+                        </WrapPanel>
+                    </StackPanel>
+                    <controls:StatusPill Grid.Column="1" Text="{Binding GamingModeText}" Tone="Accent" VerticalAlignment="Top"/>
+                </Grid>
+            </Border>
+
+            <!-- Active Games -->
+            <Border Style="{StaticResource GlassCard}" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="LIVE GAME DETECTION" Style="{StaticResource KickerStyle}"/>
+                    <TextBlock Text="Currently Running Games" Style="{StaticResource SectionHeadingStyle}" Margin="0,2,0,10"/>
+                    <TextBlock Text="No recognized game process is currently running." Style="{StaticResource BodyTextStyle}"
+                               Visibility="{Binding ActiveGamesCount, Converter={StaticResource IntToVisibility}, ConverterParameter=Invert}"/>
+                    <ItemsControl ItemsSource="{Binding ActiveGames}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Style="{StaticResource InsetCard}" Margin="0,0,0,8">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" FontSize="13.5"
+                                                       Foreground="{DynamicResource TextPrimaryBrush}"/>
+                                            <TextBlock Text="{Binding Path}" Style="{StaticResource CaptionTextStyle}" TextTrimming="CharacterEllipsis"/>
+                                        </StackPanel>
+                                        <controls:StatusPill Grid.Column="1" Text="{Binding PerformanceMode}" Tone="Success"/>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+
+            <!-- Configured Profiles -->
+            <Border Style="{StaticResource GlassCard}" Margin="0,0,0,14">
+                <StackPanel>
+                    <Grid Margin="0,0,0,10">
+                        <StackPanel>
+                            <TextBlock Text="CONFIGURED PROFILES" Style="{StaticResource KickerStyle}"/>
+                            <TextBlock Text="Per-Game Optimization Rules" Style="{StaticResource SectionHeadingStyle}" Margin="0,2,0,0"/>
+                            <TextBlock Text="{Binding GameProfileStatus}" Style="{StaticResource CaptionTextStyle}" Margin="0,3,0,0"/>
+                        </StackPanel>
+                        <Button Content="Save Profiles" Style="{StaticResource PrimaryButton}"
+                                Command="{Binding SaveGameProfilesCommand}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                    </Grid>
+
+                    <ItemsControl ItemsSource="{Binding GameProcessProfiles}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Style="{StaticResource InsetCard}" Margin="0,0,0,8">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel>
+                                            <StackPanel Orientation="Horizontal">
+                                                <CheckBox Content="{Binding DisplayName}" IsChecked="{Binding Enabled, Mode=TwoWay}"
+                                                          Style="{StaticResource ModernCheckBox}" FontWeight="SemiBold"/>
+                                                <Border Style="{StaticResource BadgePill}" Margin="10,0,0,0">
+                                                    <TextBlock Text="{Binding Source}" FontSize="9.5" FontWeight="Bold" Foreground="{DynamicResource AccentTextBrush}"/>
+                                                </Border>
+                                            </StackPanel>
+                                            <TextBlock Text="{Binding ExecutablePath}" Style="{StaticResource CaptionTextStyle}"
+                                                       Margin="24,3,12,6" TextTrimming="CharacterEllipsis"/>
+                                            <WrapPanel Margin="24,0,0,0">
+                                                <CheckBox Content="Background EcoQoS" IsChecked="{Binding EnableBackgroundEcoQoS, Mode=TwoWay}"
+                                                          Style="{StaticResource ModernCheckBox}" FontSize="11.5" Margin="0,0,14,4"/>
+                                                <CheckBox Content="Trim idle apps on launch" IsChecked="{Binding EnableWorkingSetTrimOnLaunch, Mode=TwoWay}"
+                                                          Style="{StaticResource ModernCheckBox}" FontSize="11.5" Margin="0,0,14,4"/>
+                                            </WrapPanel>
+                                        </StackPanel>
+                                        <ComboBox Grid.Column="1" Width="155" Style="{StaticResource ModernComboBox}" VerticalAlignment="Center"
+                                                  ItemsSource="{Binding DataContext.GamePerformanceModeOptions, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                  SelectedItem="{Binding PerformanceMode, Mode=TwoWay}"/>
+                                        <Button Grid.Column="2" Content="Remove" Style="{StaticResource DangerButton}"
+                                                VerticalAlignment="Center" Margin="8,0,0,0"
+                                                Command="{Binding DataContext.RemoveGameProcessProfileCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                CommandParameter="{Binding}"/>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+
+            <!-- Discovered Store Games -->
+            <Border Style="{StaticResource GlassCard}" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="INSTALLED LIBRARY DISCOVERY" Style="{StaticResource KickerStyle}"/>
+                    <TextBlock Text="Detected Games (Steam / Epic / GOG)" Style="{StaticResource SectionHeadingStyle}" Margin="0,2,0,4"/>
+                    <TextBlock Text="{Binding GameDiscoveryStatus}" Style="{StaticResource CaptionTextStyle}" Margin="0,0,0,10"/>
+                    <ListView ItemsSource="{Binding DiscoveredGames}" MaxHeight="260"
+                              Background="{DynamicResource SurfaceSubtleBrush}"
+                              BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
+                              ItemContainerStyle="{StaticResource ModernListViewItem}"
+                              VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
+                        <ListView.ItemTemplate>
+                            <DataTemplate>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                                        <TextBlock Text="{Binding InstallDirectory}" Style="{StaticResource CaptionTextStyle}" TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                    <Border Grid.Column="1" Style="{StaticResource BadgePill}" Margin="10,0">
+                                        <TextBlock Text="{Binding StoreSource}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource AccentTextBrush}"/>
+                                    </Border>
+                                    <Button Grid.Column="2" Content="Add Profile" Style="{StaticResource BaseButton}" Padding="10,5"
+                                            Command="{Binding DataContext.AddInstalledGameProfileCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                            CommandParameter="{Binding}"/>
+                                </Grid>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                </StackPanel>
+            </Border>
+
+            <!-- Session History -->
+            <Border Style="{StaticResource GlassCard}">
+                <StackPanel>
+                    <TextBlock Text="SESSION HISTORY" Style="{StaticResource KickerStyle}"/>
+                    <TextBlock Text="Recent Game Sessions &amp; Benchmarks" Style="{StaticResource SectionHeadingStyle}" Margin="0,2,0,8"/>
+                    <TextBlock Text="No completed game sessions recorded yet." Style="{StaticResource CaptionTextStyle}"
+                               Visibility="{Binding GameSessionHistory.Count, Converter={StaticResource IntToVisibility}, ConverterParameter=Invert}"/>
+                    <ItemsControl ItemsSource="{Binding GameSessionHistory}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,1,0,0" Padding="0,8">
+                                    <Grid>
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding GameName}" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                                            <TextBlock Text="{Binding AppliedActionsSummary}" Style="{StaticResource CaptionTextStyle}"/>
+                                        </StackPanel>
+                                        <TextBlock Text="{Binding DurationSeconds, StringFormat={}{0:F0}s}" Foreground="{DynamicResource AccentTextBrush}"
+                                                   FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

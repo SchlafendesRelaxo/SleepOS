@@ -1,0 +1,102 @@
+<UserControl x:Class="SleepOS.App.Views.HardwareView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="26,22,26,30">
+            <Border Style="{StaticResource HeroCard}" Margin="0,0,0,16">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="HARDWARE &amp; DRIVERS  •  WINDOWS WMI INVENTORY" Style="{StaticResource KickerStyle}" Foreground="{DynamicResource AccentTextBrush}"/>
+                        <TextBlock Text="System Hardware &amp; Signed Drivers" Style="{StaticResource PageTitleStyle}" Margin="0,4,0,0"/>
+                        <TextBlock Text="Read-only component inventory and signed PnP drivers reported by Windows. Unsupported fields stay explicitly marked Unavailable."
+                                   Style="{StaticResource PageSubtitleStyle}"/>
+                        <WrapPanel Margin="0,14,0,0">
+                            <Button Content="Scan Hardware" Style="{StaticResource PrimaryButton}"
+                                    Command="{Binding ScanHardwareCommand}" Margin="0,0,8,4"/>
+                            <Button Content="Scan Drivers" Style="{StaticResource BaseButton}"
+                                    Command="{Binding ScanDriversCommand}" Margin="0,0,0,4"/>
+                        </WrapPanel>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- Hardware Inventory -->
+            <Border Style="{StaticResource GlassCard}" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="HARDWARE COMPONENTS" Style="{StaticResource KickerStyle}"/>
+                    <TextBlock Text="{Binding HardwareInventoryStatus}" Style="{StaticResource BodyTextStyle}" Margin="0,4,0,10"/>
+                    <ItemsControl ItemsSource="{Binding HardwareInventory}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,1,0,0" Padding="0,10">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="135"/>
+                                            <ColumnDefinition Width="220"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="{Binding Category}" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding Name}" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Margin="0,0,12,0"/>
+                                        <TextBlock Grid.Column="2" Text="{Binding Details}" Style="{StaticResource CaptionTextStyle}"/>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+
+            <!-- Signed Drivers -->
+            <Border Style="{StaticResource GlassCard}">
+                <StackPanel>
+                    <Grid Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="260"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel>
+                            <TextBlock Text="SIGNED PNP DRIVERS" Style="{StaticResource KickerStyle}"/>
+                            <TextBlock Text="{Binding DriverInventoryStatus}" Style="{StaticResource BodyTextStyle}" Margin="0,3,0,0"/>
+                        </StackPanel>
+                        <TextBox Grid.Column="1" Text="{Binding DriverFilterText, UpdateSourceTrigger=PropertyChanged}"
+                                 Style="{StaticResource ModernTextBox}" Height="34"
+                                 AutomationProperties.Name="Filter drivers"
+                                 ToolTip="Filter by device name, class, or provider"/>
+                    </Grid>
+
+                    <ListView ItemsSource="{Binding FilteredDrivers}" MaxHeight="340"
+                              Background="{DynamicResource SurfaceSubtleBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}"
+                              BorderThickness="1" ItemContainerStyle="{StaticResource ModernListViewItem}"
+                              VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
+                        <ListView.ItemTemplate>
+                            <DataTemplate>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="105"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="150"/>
+                                        <ColumnDefinition Width="120"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="{Binding DeviceClass}" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}"/>
+                                    <TextBlock Grid.Column="1" Text="{Binding DeviceName}" Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" Margin="0,0,10,0"/>
+                                    <TextBlock Grid.Column="2" Text="{Binding Provider}" Style="{StaticResource CaptionTextStyle}" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock Grid.Column="3" Style="{StaticResource CaptionTextStyle}" TextAlignment="Right">
+                                        <Run Text="{Binding DriverVersion}"/>
+                                        <Run Text=" ("/>
+                                        <Run Text="{Binding DriverDate}"/>
+                                        <Run Text=")"/>
+                                    </TextBlock>
+                                </Grid>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

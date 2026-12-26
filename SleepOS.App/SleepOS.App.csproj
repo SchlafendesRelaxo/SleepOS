@@ -9,6 +9,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <StartupObject>SleepOS.App.Program</StartupObject>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <Version>1.1.0</Version>
   </PropertyGroup>
 
