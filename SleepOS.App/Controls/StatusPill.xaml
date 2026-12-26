@@ -1,0 +1,15 @@
+<UserControl x:Class="SleepOS.App.Controls.StatusPill"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Border x:Name="PillBorder" CornerRadius="10" Padding="8,3" BorderThickness="1"
+            Background="{DynamicResource AccentMutedBrush}"
+            BorderBrush="{DynamicResource AccentBorderBrush}"
+            VerticalAlignment="Center">
+        <StackPanel Orientation="Horizontal">
+            <Ellipse x:Name="Dot" Width="6" Height="6" Fill="{DynamicResource AccentSoftBrush}"
+                     Margin="0,0,5,0" VerticalAlignment="Center"/>
+            <TextBlock x:Name="LabelText" FontSize="10" FontWeight="Bold"
+                       Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
+        </StackPanel>
+    </Border>
+</UserControl>

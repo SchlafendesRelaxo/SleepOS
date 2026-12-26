@@ -1,9 +1,13 @@
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Management;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Text;
 using Microsoft.VisualBasic.FileIO;
+using Microsoft.Win32.SafeHandles;
+using SleepOS.Core;
 
 namespace SleepOS.WindowsSystem;
 
@@ -14,19 +18,32 @@ public sealed class ManagedProcessCandidate
     public string ExecutablePath { get; init; } = string.Empty;
     public string ProductDescription { get; init; } = string.Empty;
     public string Publisher { get; init; } = string.Empty;
+    public string FileVersion { get; init; } = string.Empty;
     public long StartTimeUtcTicks { get; init; }
     public double MemoryMb { get; init; }
+    public double PrivateMemoryMb { get; init; }
     public bool HasVisibleWindow { get; init; }
     public bool IsForeground { get; init; }
     public TimeSpan InactiveFor { get; init; }
-    public string WindowActivity => IsForeground ? "Foreground" : HasVisibleWindow ? "Background" : "No visible window";
+    public string WindowActivity => IsProtected ? "Protected" : IsForeground ? "Foreground" : HasVisibleWindow ? "Background" : "No visible window";
     public double? CpuUsagePercent { get; init; }
+    public double? DiskReadKbPerSec { get; init; }
+    public double? DiskWriteKbPerSec { get; init; }
     public string CpuUsageText => CpuUsagePercent is { } cpu ? $"{cpu:F1}% CPU" : "CPU N/A";
+    public string DiskIoText => DiskReadKbPerSec is { } r && DiskWriteKbPerSec is { } w
+        ? $"{r + w:F0} KB/s"
+        : "—";
     public string Priority { get; init; } = "Unavailable";
+    public int ThreadCount { get; init; }
+    public int HandleCount { get; init; }
     public bool HasPublisherMetadata { get; init; }
     public string Recommendation { get; init; } = string.Empty;
     public string RecommendationDetails { get; init; } = string.Empty;
     public bool IsSuggestedForReview { get; init; }
+    public bool IsProtected { get; init; }
+    public string ProtectionReason { get; init; } = string.Empty;
+    public bool HasEcoQoS { get; init; }
+    public uint? MemoryPriorityLevel { get; init; }
     public bool IsSelected { get; set; }
     public bool IsMemorySaverManaged { get; set; }
 }
@@ -82,6 +99,7 @@ public static class ProcessRecommendationRules
 public interface IProcessManagementService
 {
     ProcessScanResult GetStoppableProcesses(IReadOnlySet<string>? activeGameProcessNames = null);
+    ProcessScanResult GetAllProcesses(IReadOnlySet<string>? activeGameProcessNames = null, CancellationToken cancellationToken = default);
     ProcessStopResult StopSelectedProcesses(IEnumerable<ManagedProcessCandidate> candidates);
     ProcessMemoryTrimResult TrimWorkingSets(IEnumerable<ManagedProcessCandidate> candidates);
     ProcessMemoryPriorityResult SetMemoryPriority(IEnumerable<ManagedProcessCandidate> candidates, bool enabled);
@@ -90,115 +108,147 @@ public interface IProcessManagementService
     ProcessEfficiencyResult RestoreEfficiencyModes();
     ProcessPriorityResult SetPriority(IEnumerable<ManagedProcessCandidate> candidates, ProcessPriorityClass? priorityClass);
     ProcessPriorityResult RestoreProcessPriorities();
+    IReadOnlyList<RollbackEntry> GetActiveModifications();
+    bool RestoreModification(string key);
 }
 
 public sealed class ProcessManagementService : IProcessManagementService
 {
     private const uint ProcessSetInformation = 0x0200;
     private const uint ProcessSetQuota = 0x0100;
-    private const uint ProcessQueryInformation = 0x0400;
     private const uint ProcessQueryLimitedInformation = 0x1000;
+    private const uint ProcessTerminate = 0x0001;
+    private const uint ProcessSynchronize = 0x00100000;
     private const uint ExecutionSpeedThrottling = 0x1;
     private const uint LowMemoryPriority = 2;
     private const int ProcessMemoryPriorityInformationClass = 0;
     private const int ProcessPowerThrottlingInformation = 4;
+
+    private const uint ScManagerEnumerateService = 0x0004;
+    private const uint ServiceWin32 = 0x00000030;
+    private const uint ServiceStateAll = 0x00000003;
+    private const int ScEnumProcessInfo = 0;
+    private const int ErrorMoreData = 234;
+
     private readonly object _cpuSamplesLock = new();
     private readonly Dictionary<int, (long StartTimeTicks, TimeSpan CpuTime, DateTime SampledAt)> _cpuSamples = [];
+    private readonly Dictionary<(int ProcessId, long StartTimeTicks), (ulong ReadBytes, ulong WriteBytes, DateTime SampledAt)> _ioSamples = [];
     private readonly Dictionary<(int ProcessId, long StartTimeTicks), DateTime> _inactiveSince = [];
-    private readonly Dictionary<(int ProcessId, long StartTimeTicks), ProcessPowerThrottlingState> _originalPowerStates = [];
-    private readonly Dictionary<(int ProcessId, long StartTimeTicks), (uint OriginalPriority, uint AppliedPriority)> _originalMemoryPriorities = [];
-    private readonly Dictionary<(int ProcessId, long StartTimeTicks), ProcessPriorityClass> _originalPriorities = [];
+
     private readonly object _powerStatesLock = new();
+    private readonly Dictionary<(int ProcessId, long StartTimeTicks), (string Name, bool HadControl, bool HadState, DateTimeOffset AppliedAt)> _originalPowerStates = [];
+    private readonly Dictionary<(int ProcessId, long StartTimeTicks), (string Name, uint OriginalPriority, uint AppliedPriority, DateTimeOffset AppliedAt)> _originalMemoryPriorities = [];
+    private readonly Dictionary<(int ProcessId, long StartTimeTicks), (string Name, ProcessPriorityClass OriginalPriority, ProcessPriorityClass AppliedPriority, DateTimeOffset AppliedAt)> _originalPriorities = [];
+
+    private readonly ConcurrentDictionary<(string Path, long LastWriteTicks), CachedFileMetadata> _metadataCache = new();
+    private readonly object _serviceCacheLock = new();
+    private HashSet<int> _cachedServicePids = [];
+    private DateTime _serviceCacheExpiresUtc = DateTime.MinValue;
 
     private static readonly HashSet<string> ProtectedProcessNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        "audiodg", "conhost", "csrss", "dwm", "explorer", "fontdrvhost", "lsass",
-        "memory compression", "registry", "services", "sihost", "smss", "svchost",
-        "system", "taskhostw", "wininit", "winlogon"
+        "audiodg", "conhost", "consent", "csrss", "ctfmon", "dashost", "dllhost",
+        "dwm", "explorer", "fontdrvhost", "idle", "lockapp", "logonui", "lsaiso",
+        "lsass", "memory compression", "msmpeng", "mssense", "nissrv", "registry",
+        "runtimebroker", "searchindexer", "secure system", "securityhealthservice",
+        "services", "shellexperiencehost", "sihost", "smartscreen", "smss",
+        "spoolsv", "startmenuexperiencehost", "svchost", "system", "taskhostw",
+        "taskmgr", "textinputhost", "update", "wininit", "winlogon", "wmiprvse"
     };
 
-    public ProcessScanResult GetStoppableProcesses(IReadOnlySet<string>? activeGameProcessNames = null)
+    public ProcessScanResult GetStoppableProcesses(IReadOnlySet<string>? activeGameProcessNames = null) =>
+        ScanProcesses(activeGameProcessNames, includeProtected: false, CancellationToken.None);
+
+    public ProcessScanResult GetAllProcesses(
+        IReadOnlySet<string>? activeGameProcessNames = null,
+        CancellationToken cancellationToken = default) =>
+        ScanProcesses(activeGameProcessNames, includeProtected: true, cancellationToken);
+
+    private ProcessScanResult ScanProcesses(
+        IReadOnlySet<string>? activeGameProcessNames,
+        bool includeProtected,
+        CancellationToken cancellationToken)
     {
         var candidates = new List<ManagedProcessCandidate>();
         var skipped = 0;
         var observedProcessIds = new HashSet<int>();
         var serviceProcessIds = GetRunningServiceProcessIds();
         var foregroundProcessId = GetForegroundProcessId();
+        var currentSessionId = Process.GetCurrentProcess().SessionId;
 
         foreach (var process in Process.GetProcesses())
         {
+            cancellationToken.ThrowIfCancellationRequested();
             try
             {
                 observedProcessIds.Add(process.Id);
-                if (serviceProcessIds.Contains(process.Id))
+                var (isProtected, protectionReason, canonicalPath) = EvaluateProtection(
+                    process,
+                    serviceProcessIds,
+                    currentSessionId);
+
+                if (isProtected && !includeProtected)
                 {
                     continue;
                 }
 
-                var executablePath = GetEligibleExecutablePath(process);
-                if (executablePath is null)
+                if (!isProtected && string.IsNullOrWhiteSpace(canonicalPath))
                 {
                     continue;
                 }
 
                 var memoryMb = Math.Round(process.WorkingSet64 / (1024d * 1024d), 1);
+                var privateMemoryMb = Math.Round(process.PrivateMemorySize64 / (1024d * 1024d), 1);
                 var hasVisibleWindow = process.MainWindowHandle != IntPtr.Zero;
-                var startTimeTicks = process.StartTime.ToUniversalTime().Ticks;
+                var startTimeTicks = SafeGetStartTimeTicks(process);
                 var isForeground = process.Id == foregroundProcessId;
-                var inactiveFor = GetInactiveDuration(process.Id, startTimeTicks, isForeground);
-                var fileVersion = FileVersionInfo.GetVersionInfo(executablePath);
-                var productDescription = FirstNonEmpty(
-                    fileVersion.ProductName,
-                    fileVersion.FileDescription,
-                    process.ProcessName);
-                var hasPublisherMetadata = !string.IsNullOrWhiteSpace(fileVersion.CompanyName);
-                var publisher = hasPublisherMetadata ? fileVersion.CompanyName! : "Not listed in file metadata";
-                var recommendation = ProcessRecommendationRules.Evaluate(
-                    activeGameProcessNames?.Contains(process.ProcessName) == true,
-                    hasVisibleWindow,
-                    hasPublisherMetadata);
+                var inactiveFor = startTimeTicks > 0
+                    ? GetInactiveDuration(process.Id, startTimeTicks, isForeground)
+                    : TimeSpan.Zero;
+
+                var meta = GetCachedMetadata(canonicalPath ?? string.Empty, process.ProcessName);
+                var isGame = !isProtected && activeGameProcessNames?.Contains(process.ProcessName) == true;
+                var recommendation = isProtected
+                    ? new ProcessRecommendation("Protected system / service process", protectionReason, false)
+                    : ProcessRecommendationRules.Evaluate(isGame, hasVisibleWindow, meta.HasPublisherMetadata);
+
+                var (readKb, writeKb) = startTimeTicks > 0
+                    ? GetDiskIoRates(process, startTimeTicks)
+                    : (null, null);
+
+                var (hasEco, memPriority) = ReadPolicyHints(process.Id);
 
                 candidates.Add(new ManagedProcessCandidate
                 {
                     ProcessId = process.Id,
                     Name = process.ProcessName,
-                    ExecutablePath = executablePath,
-                    ProductDescription = productDescription,
-                    Publisher = publisher,
+                    ExecutablePath = canonicalPath ?? string.Empty,
+                    ProductDescription = meta.ProductDescription,
+                    Publisher = meta.Publisher,
+                    FileVersion = meta.FileVersion,
                     StartTimeUtcTicks = startTimeTicks,
                     MemoryMb = memoryMb,
+                    PrivateMemoryMb = privateMemoryMb,
                     HasVisibleWindow = hasVisibleWindow,
                     IsForeground = isForeground,
                     InactiveFor = inactiveFor,
-                    CpuUsagePercent = GetCpuUsage(process, startTimeTicks),
+                    CpuUsagePercent = startTimeTicks > 0 ? GetCpuUsage(process, startTimeTicks) : null,
+                    DiskReadKbPerSec = readKb,
+                    DiskWriteKbPerSec = writeKb,
                     Priority = GetPriority(process),
-                    HasPublisherMetadata = hasPublisherMetadata,
+                    ThreadCount = SafeGetThreadCount(process),
+                    HandleCount = SafeGetHandleCount(process),
+                    HasPublisherMetadata = meta.HasPublisherMetadata,
                     Recommendation = recommendation.Title,
                     RecommendationDetails = recommendation.Details,
-                    IsSuggestedForReview = recommendation.IsSuggestedForReview
+                    IsSuggestedForReview = !isProtected && recommendation.IsSuggestedForReview,
+                    IsProtected = isProtected,
+                    ProtectionReason = protectionReason,
+                    HasEcoQoS = hasEco,
+                    MemoryPriorityLevel = memPriority
                 });
             }
-            catch (Win32Exception)
-            {
-                skipped++;
-            }
-            catch (InvalidOperationException)
-            {
-                skipped++;
-            }
-            catch (NotSupportedException)
-            {
-                skipped++;
-            }
-            catch (UnauthorizedAccessException)
-            {
-                skipped++;
-            }
-            catch (ArgumentException)
-            {
-                skipped++;
-            }
-            catch (IOException)
+            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or NotSupportedException or UnauthorizedAccessException or ArgumentException or IOException)
             {
                 skipped++;
             }
@@ -210,21 +260,27 @@ public sealed class ProcessManagementService : IProcessManagementService
 
         lock (_cpuSamplesLock)
         {
-            foreach (var processId in _cpuSamples.Keys.Where(processId => !observedProcessIds.Contains(processId)).ToArray())
+            foreach (var processId in _cpuSamples.Keys.Where(pid => !observedProcessIds.Contains(pid)).ToArray())
             {
                 _cpuSamples.Remove(processId);
             }
 
-            foreach (var key in _inactiveSince.Keys.Where(key => !observedProcessIds.Contains(key.ProcessId)).ToArray())
+            foreach (var key in _inactiveSince.Keys.Where(k => !observedProcessIds.Contains(k.ProcessId)).ToArray())
             {
                 _inactiveSince.Remove(key);
+            }
+
+            foreach (var key in _ioSamples.Keys.Where(k => !observedProcessIds.Contains(k.ProcessId)).ToArray())
+            {
+                _ioSamples.Remove(key);
             }
         }
 
         return new ProcessScanResult(
-            candidates.OrderByDescending(candidate => candidate.IsSuggestedForReview)
-                .ThenBy(candidate => candidate.Name, StringComparer.OrdinalIgnoreCase)
-                .ThenBy(candidate => candidate.ProcessId)
+            candidates.OrderByDescending(c => c.IsSuggestedForReview)
+                .ThenBy(c => c.IsProtected)
+                .ThenByDescending(c => c.MemoryMb)
+                .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
                 .ToArray(),
             skipped);
     }
@@ -234,28 +290,40 @@ public sealed class ProcessManagementService : IProcessManagementService
         var stopped = 0;
         var failures = new List<string>();
         var serviceProcessIds = GetRunningServiceProcessIds();
-        foreach (var candidate in candidates.DistinctBy(candidate => candidate.ProcessId))
+
+        foreach (var candidate in candidates.DistinctBy(c => (c.ProcessId, c.StartTimeUtcTicks)))
         {
             try
             {
-                if (serviceProcessIds.Contains(candidate.ProcessId))
+                if (candidate.ProcessId <= 4 ||
+                    candidate.ProcessId == Environment.ProcessId ||
+                    ProtectedProcessNames.Contains(candidate.Name) ||
+                    serviceProcessIds.Contains(candidate.ProcessId))
                 {
-                    failures.Add($"{candidate.Name}: Windows service processes are protected.");
+                    failures.Add($"{candidate.Name}: protected system or service process.");
                     continue;
                 }
 
-                using var process = Process.GetProcessById(candidate.ProcessId);
-                if (process.HasExited ||
-                    !string.Equals(process.ProcessName, candidate.Name, StringComparison.OrdinalIgnoreCase) ||
-                    process.StartTime.ToUniversalTime().Ticks != candidate.StartTimeUtcTicks ||
-                    !string.Equals(GetEligibleExecutablePath(process), candidate.ExecutablePath, StringComparison.OrdinalIgnoreCase))
+                using var handle = OpenVerifiedProcessHandle(
+                    candidate,
+                    ProcessTerminate | ProcessQueryLimitedInformation | ProcessSynchronize,
+                    serviceProcessIds,
+                    out var failureReason);
+                if (handle is null)
                 {
-                    failures.Add($"{candidate.Name}: process changed or is no longer eligible.");
+                    failures.Add($"{candidate.Name}: {failureReason}");
                     continue;
                 }
 
-                process.Kill();
-                if (!process.WaitForExit(3000))
+                if (!TerminateProcess(handle, 1))
+                {
+                    failures.Add($"{candidate.Name}: {new Win32Exception(Marshal.GetLastWin32Error()).Message}");
+                    continue;
+                }
+
+                const uint waitTimeoutMs = 3000;
+                var waitResult = WaitForSingleObject(handle, waitTimeoutMs);
+                if (waitResult != 0)
                 {
                     failures.Add($"{candidate.Name}: did not exit in time.");
                     continue;
@@ -263,29 +331,9 @@ public sealed class ProcessManagementService : IProcessManagementService
 
                 stopped++;
             }
-            catch (Win32Exception exception)
+            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or NotSupportedException or UnauthorizedAccessException or ArgumentException or IOException)
             {
-                failures.Add($"{candidate.Name}: {exception.Message}");
-            }
-            catch (InvalidOperationException)
-            {
-                failures.Add($"{candidate.Name}: process already exited.");
-            }
-            catch (NotSupportedException exception)
-            {
-                failures.Add($"{candidate.Name}: {exception.Message}");
-            }
-            catch (UnauthorizedAccessException)
-            {
-                failures.Add($"{candidate.Name}: access denied.");
-            }
-            catch (ArgumentException)
-            {
-                failures.Add($"{candidate.Name}: process no longer exists.");
-            }
-            catch (IOException exception)
-            {
-                failures.Add($"{candidate.Name}: {exception.Message}");
+                failures.Add($"{candidate.Name}: {ex.Message}");
             }
         }
 
@@ -301,41 +349,46 @@ public sealed class ProcessManagementService : IProcessManagementService
         var serviceProcessIds = GetRunningServiceProcessIds();
         var foregroundProcessId = GetForegroundProcessId();
 
-        foreach (var candidate in candidates.DistinctBy(candidate => (candidate.ProcessId, candidate.StartTimeUtcTicks)))
+        foreach (var candidate in candidates.DistinctBy(c => (c.ProcessId, c.StartTimeUtcTicks)))
         {
             try
             {
-                if (candidate.ProcessId == Environment.ProcessId || serviceProcessIds.Contains(candidate.ProcessId))
+                if (candidate.ProcessId <= 4 ||
+                    candidate.ProcessId == Environment.ProcessId ||
+                    ProtectedProcessNames.Contains(candidate.Name) ||
+                    serviceProcessIds.Contains(candidate.ProcessId))
                 {
-                    failures.Add($"{candidate.Name}: SleepOS and Windows service processes are protected.");
-                    continue;
-                }
-
-                using var process = Process.GetProcessById(candidate.ProcessId);
-                var startTimeTicks = process.StartTime.ToUniversalTime().Ticks;
-                if (process.HasExited ||
-                    !string.Equals(process.ProcessName, candidate.Name, StringComparison.OrdinalIgnoreCase) ||
-                    startTimeTicks != candidate.StartTimeUtcTicks ||
-                    !string.Equals(GetEligibleExecutablePath(process), candidate.ExecutablePath, StringComparison.OrdinalIgnoreCase))
-                {
-                    failures.Add($"{candidate.Name}: process changed or is no longer eligible.");
+                    failures.Add($"{candidate.Name}: protected system or service process.");
                     continue;
                 }
 
                 var isRecognizedGame = string.Equals(candidate.Recommendation, "Active game", StringComparison.Ordinal);
-                if (!ProcessRecommendationRules.CanAdjustBackgroundMemory(isRecognizedGame, process.Id == foregroundProcessId))
+                if (!ProcessRecommendationRules.CanAdjustBackgroundMemory(isRecognizedGame, candidate.ProcessId == foregroundProcessId))
                 {
                     failures.Add($"{candidate.Name}: the active game or foreground process is protected.");
                     continue;
                 }
 
-                process.Refresh();
-                var beforeBytes = process.WorkingSet64;
-                var processHandle = OpenProcess(
-                    ProcessSetQuota | ProcessQueryInformation | ProcessQueryLimitedInformation,
-                    false,
-                    candidate.ProcessId);
-                if (processHandle == IntPtr.Zero)
+                using var handle = OpenVerifiedProcessHandle(
+                    candidate,
+                    ProcessSetQuota | ProcessQueryLimitedInformation,
+                    serviceProcessIds,
+                    out var failureReason);
+                if (handle is null)
+                {
+                    failures.Add($"{candidate.Name}: {failureReason}");
+                    continue;
+                }
+
+                long beforeBytes = 0;
+                try
+                {
+                    using var p = Process.GetProcessById(candidate.ProcessId);
+                    beforeBytes = p.WorkingSet64;
+                }
+                catch { /* best-effort delta */ }
+
+                if (!EmptyWorkingSet(handle))
                 {
                     failures.Add($"{candidate.Name}: {new Win32Exception(Marshal.GetLastWin32Error()).Message}");
                     continue;
@@ -343,37 +396,20 @@ public sealed class ProcessManagementService : IProcessManagementService
 
                 try
                 {
-                    if (!EmptyWorkingSet(processHandle))
+                    using var p = Process.GetProcessById(candidate.ProcessId);
+                    var afterBytes = p.WorkingSet64;
+                    if (beforeBytes > 0)
                     {
-                        failures.Add($"{candidate.Name}: {new Win32Exception(Marshal.GetLastWin32Error()).Message}");
-                        continue;
+                        observedReductionMb += Math.Max(0, beforeBytes - afterBytes) / (1024d * 1024d);
                     }
+                }
+                catch { /* best-effort delta */ }
 
-                    process.Refresh();
-                    var afterBytes = process.WorkingSet64;
-                    observedReductionMb += Math.Max(0, beforeBytes - afterBytes) / (1024d * 1024d);
-                    trimmed++;
-                }
-                finally
-                {
-                    CloseHandle(processHandle);
-                }
+                trimmed++;
             }
-            catch (Win32Exception exception)
+            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or UnauthorizedAccessException or ArgumentException)
             {
-                failures.Add($"{candidate.Name}: {exception.Message}");
-            }
-            catch (InvalidOperationException)
-            {
-                failures.Add($"{candidate.Name}: process already exited.");
-            }
-            catch (UnauthorizedAccessException)
-            {
-                failures.Add($"{candidate.Name}: access denied.");
-            }
-            catch (ArgumentException)
-            {
-                failures.Add($"{candidate.Name}: process no longer exists.");
+                failures.Add($"{candidate.Name}: {ex.Message}");
             }
         }
 
@@ -388,153 +424,105 @@ public sealed class ProcessManagementService : IProcessManagementService
         var serviceProcessIds = GetRunningServiceProcessIds();
         var foregroundProcessId = GetForegroundProcessId();
 
-        foreach (var candidate in candidates.DistinctBy(candidate => (candidate.ProcessId, candidate.StartTimeUtcTicks)))
+        foreach (var candidate in candidates.DistinctBy(c => (c.ProcessId, c.StartTimeUtcTicks)))
         {
             var key = (candidate.ProcessId, candidate.StartTimeUtcTicks);
             try
             {
-                if (candidate.ProcessId == Environment.ProcessId || serviceProcessIds.Contains(candidate.ProcessId))
+                if (candidate.ProcessId <= 4 ||
+                    candidate.ProcessId == Environment.ProcessId ||
+                    ProtectedProcessNames.Contains(candidate.Name) ||
+                    serviceProcessIds.Contains(candidate.ProcessId))
                 {
-                    failures.Add($"{candidate.Name}: SleepOS and Windows service processes are protected.");
-                    continue;
-                }
-
-                using var process = Process.GetProcessById(candidate.ProcessId);
-                var startTimeTicks = process.StartTime.ToUniversalTime().Ticks;
-                if (process.HasExited ||
-                    !string.Equals(process.ProcessName, candidate.Name, StringComparison.OrdinalIgnoreCase) ||
-                    startTimeTicks != candidate.StartTimeUtcTicks ||
-                    !string.Equals(GetEligibleExecutablePath(process), candidate.ExecutablePath, StringComparison.OrdinalIgnoreCase))
-                {
-                    if (!enabled)
-                    {
-                        RemoveSavedMemoryPriority(key);
-                    }
-
-                    failures.Add($"{candidate.Name}: process changed or is no longer eligible.");
+                    failures.Add($"{candidate.Name}: protected system or service process.");
                     continue;
                 }
 
                 var isRecognizedGame = string.Equals(candidate.Recommendation, "Active game", StringComparison.Ordinal);
-                if (enabled && !ProcessRecommendationRules.CanAdjustBackgroundMemory(isRecognizedGame, process.Id == foregroundProcessId))
+                if (enabled && !ProcessRecommendationRules.CanAdjustBackgroundMemory(isRecognizedGame, candidate.ProcessId == foregroundProcessId))
                 {
                     failures.Add($"{candidate.Name}: the active game or foreground process is protected.");
                     continue;
                 }
 
-                var processHandle = OpenProcess(
-                    ProcessSetInformation | ProcessQueryInformation,
-                    false,
-                    candidate.ProcessId);
-                if (processHandle == IntPtr.Zero)
+                using var handle = OpenVerifiedProcessHandle(
+                    candidate,
+                    ProcessSetInformation | ProcessQueryLimitedInformation,
+                    serviceProcessIds,
+                    out var failureReason);
+                if (handle is null)
                 {
-                    failures.Add($"{candidate.Name}: Windows denied access to change its memory priority.");
+                    if (!enabled) RemoveSavedMemoryPriority(key);
+                    failures.Add($"{candidate.Name}: {failureReason}");
                     continue;
                 }
 
-                try
+                var state = new ProcessMemoryPriorityInformation();
+                if (!GetProcessInformation(
+                        handle,
+                        ProcessMemoryPriorityInformationClass,
+                        ref state,
+                        (uint)Marshal.SizeOf<ProcessMemoryPriorityInformation>()))
                 {
-                    var state = new ProcessMemoryPriorityInformation();
-                    if (!GetProcessInformation(
-                            processHandle,
-                            ProcessMemoryPriorityInformationClass,
-                            ref state,
-                            (uint)Marshal.SizeOf<ProcessMemoryPriorityInformation>()))
-                    {
-                        failures.Add($"{candidate.Name}: Windows could not read its memory priority.");
-                        continue;
-                    }
+                    failures.Add($"{candidate.Name}: {new Win32Exception(Marshal.GetLastWin32Error()).Message}");
+                    continue;
+                }
 
-                    uint targetPriority;
-                    if (enabled)
+                uint targetPriority;
+                if (enabled)
+                {
+                    targetPriority = Math.Min(state.MemoryPriority, LowMemoryPriority);
+                    lock (_powerStatesLock)
                     {
-                        lock (_powerStatesLock)
+                        _originalMemoryPriorities.TryAdd(
+                            key,
+                            (candidate.Name, state.MemoryPriority, targetPriority, DateTimeOffset.Now));
+                    }
+                }
+                else
+                {
+                    lock (_powerStatesLock)
+                    {
+                        if (!_originalMemoryPriorities.TryGetValue(key, out var saved))
                         {
-                            _originalMemoryPriorities.TryAdd(
-                                key,
-                                (state.MemoryPriority, Math.Min(state.MemoryPriority, LowMemoryPriority)));
+                            continue;
                         }
 
-                        targetPriority = Math.Min(state.MemoryPriority, LowMemoryPriority);
-                    }
-                    else
-                    {
-                        lock (_powerStatesLock)
+                        if (state.MemoryPriority != saved.AppliedPriority)
                         {
-                            if (!_originalMemoryPriorities.TryGetValue(key, out var savedPriority))
-                            {
-                                continue;
-                            }
-
-                            if (state.MemoryPriority != savedPriority.AppliedPriority)
-                            {
-                                _originalMemoryPriorities.Remove(key);
-                                continue;
-                            }
-
-                            targetPriority = savedPriority.OriginalPriority;
-                        }
-                    }
-
-                    if (state.MemoryPriority == targetPriority)
-                    {
-                        if (!enabled)
-                        {
-                            RemoveSavedMemoryPriority(key);
+                            _originalMemoryPriorities.Remove(key);
+                            continue;
                         }
 
-                        updated++;
-                        continue;
+                        targetPriority = saved.OriginalPriority;
                     }
+                }
 
-                    var target = new ProcessMemoryPriorityInformation { MemoryPriority = targetPriority };
-                    if (!SetProcessInformation(
-                            processHandle,
-                            ProcessMemoryPriorityInformationClass,
-                            ref target,
-                            (uint)Marshal.SizeOf<ProcessMemoryPriorityInformation>()))
-                    {
-                        failures.Add($"{candidate.Name}: Windows could not apply the memory priority.");
-                        continue;
-                    }
-
-                    if (!enabled)
-                    {
-                        RemoveSavedMemoryPriority(key);
-                    }
-
+                if (state.MemoryPriority == targetPriority)
+                {
+                    if (!enabled) RemoveSavedMemoryPriority(key);
                     updated++;
-                }
-                finally
-                {
-                    CloseHandle(processHandle);
-                }
-            }
-            catch (Win32Exception exception)
-            {
-                failures.Add($"{candidate.Name}: {exception.Message}");
-            }
-            catch (InvalidOperationException)
-            {
-                if (!enabled)
-                {
-                    RemoveSavedMemoryPriority(key);
+                    continue;
                 }
 
-                failures.Add($"{candidate.Name}: process already exited.");
-            }
-            catch (UnauthorizedAccessException)
-            {
-                failures.Add($"{candidate.Name}: access denied.");
-            }
-            catch (ArgumentException)
-            {
-                if (!enabled)
+                var target = new ProcessMemoryPriorityInformation { MemoryPriority = targetPriority };
+                if (!SetProcessInformation(
+                        handle,
+                        ProcessMemoryPriorityInformationClass,
+                        ref target,
+                        (uint)Marshal.SizeOf<ProcessMemoryPriorityInformation>()))
                 {
-                    RemoveSavedMemoryPriority(key);
+                    failures.Add($"{candidate.Name}: {new Win32Exception(Marshal.GetLastWin32Error()).Message}");
+                    continue;
                 }
 
-                failures.Add($"{candidate.Name}: process no longer exists.");
+                if (!enabled) RemoveSavedMemoryPriority(key);
+                updated++;
+            }
+            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or UnauthorizedAccessException or ArgumentException)
+            {
+                if (!enabled) RemoveSavedMemoryPriority(key);
+                failures.Add($"{candidate.Name}: {ex.Message}");
             }
         }
 
@@ -544,88 +532,59 @@ public sealed class ProcessManagementService : IProcessManagementService
     [SupportedOSPlatform("windows")]
     public ProcessMemoryPriorityResult RestoreMemoryPriorities()
     {
-        KeyValuePair<(int ProcessId, long StartTimeTicks), (uint OriginalPriority, uint AppliedPriority)>[] priorities;
+        KeyValuePair<(int ProcessId, long StartTimeTicks), (string Name, uint OriginalPriority, uint AppliedPriority, DateTimeOffset AppliedAt)>[] items;
         lock (_powerStatesLock)
         {
-            priorities = _originalMemoryPriorities.ToArray();
+            items = _originalMemoryPriorities.ToArray();
         }
 
         var restored = 0;
         var failures = new List<string>();
-        foreach (var (key, savedPriority) in priorities)
+        var serviceProcessIds = GetRunningServiceProcessIds();
+
+        foreach (var (key, saved) in items)
         {
             try
             {
-                using var process = Process.GetProcessById(key.ProcessId);
-                if (process.HasExited || process.StartTime.ToUniversalTime().Ticks != key.StartTimeTicks)
+                if (key.ProcessId == Environment.ProcessId || serviceProcessIds.Contains(key.ProcessId))
                 {
                     RemoveSavedMemoryPriority(key);
                     continue;
                 }
 
-                var processHandle = OpenProcess(
-                    ProcessSetInformation | ProcessQueryInformation,
-                    false,
-                    key.ProcessId);
-                if (processHandle == IntPtr.Zero)
+                using var handle = OpenVerifiedHandleByKey(key, ProcessSetInformation | ProcessQueryLimitedInformation, serviceProcessIds);
+                if (handle is null)
                 {
-                    failures.Add($"PID {key.ProcessId}: Windows denied access to restore its memory priority.");
+                    RemoveSavedMemoryPriority(key);
                     continue;
                 }
 
-                try
+                var current = new ProcessMemoryPriorityInformation();
+                if (!GetProcessInformation(handle, ProcessMemoryPriorityInformationClass, ref current, (uint)Marshal.SizeOf<ProcessMemoryPriorityInformation>()))
                 {
-                    var current = new ProcessMemoryPriorityInformation();
-                    if (!GetProcessInformation(
-                            processHandle,
-                            ProcessMemoryPriorityInformationClass,
-                            ref current,
-                            (uint)Marshal.SizeOf<ProcessMemoryPriorityInformation>()))
-                    {
-                        failures.Add($"PID {key.ProcessId}: Windows could not read its memory priority for restoration.");
-                        continue;
-                    }
+                    failures.Add($"{saved.Name}: {new Win32Exception(Marshal.GetLastWin32Error()).Message}");
+                    continue;
+                }
 
-                    if (current.MemoryPriority != savedPriority.AppliedPriority)
-                    {
-                        RemoveSavedMemoryPriority(key);
-                        continue;
-                    }
-
-                    var target = new ProcessMemoryPriorityInformation { MemoryPriority = savedPriority.OriginalPriority };
-                    if (!SetProcessInformation(
-                            processHandle,
-                            ProcessMemoryPriorityInformationClass,
-                            ref target,
-                            (uint)Marshal.SizeOf<ProcessMemoryPriorityInformation>()))
-                    {
-                        failures.Add($"PID {key.ProcessId}: Windows could not restore its memory priority.");
-                        continue;
-                    }
-
-                    restored++;
+                if (current.MemoryPriority != saved.AppliedPriority)
+                {
                     RemoveSavedMemoryPriority(key);
+                    continue;
                 }
-                finally
+
+                var target = new ProcessMemoryPriorityInformation { MemoryPriority = saved.OriginalPriority };
+                if (!SetProcessInformation(handle, ProcessMemoryPriorityInformationClass, ref target, (uint)Marshal.SizeOf<ProcessMemoryPriorityInformation>()))
                 {
-                    CloseHandle(processHandle);
+                    failures.Add($"{saved.Name}: {new Win32Exception(Marshal.GetLastWin32Error()).Message}");
+                    continue;
                 }
-            }
-            catch (Win32Exception exception)
-            {
-                failures.Add($"PID {key.ProcessId}: {exception.Message}");
-            }
-            catch (InvalidOperationException)
-            {
+
+                restored++;
                 RemoveSavedMemoryPriority(key);
             }
-            catch (UnauthorizedAccessException)
+            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or UnauthorizedAccessException or ArgumentException)
             {
-                failures.Add($"PID {key.ProcessId}: access denied while restoring memory priority.");
-            }
-            catch (ArgumentException)
-            {
-                RemoveSavedMemoryPriority(key);
+                failures.Add($"{saved.Name}: {ex.Message}");
             }
         }
 
@@ -639,105 +598,96 @@ public sealed class ProcessManagementService : IProcessManagementService
         var failures = new List<string>();
         var serviceProcessIds = GetRunningServiceProcessIds();
 
-        foreach (var candidate in candidates.DistinctBy(candidate => (candidate.ProcessId, candidate.StartTimeUtcTicks)))
+        foreach (var candidate in candidates.DistinctBy(c => (c.ProcessId, c.StartTimeUtcTicks)))
         {
+            var key = (candidate.ProcessId, candidate.StartTimeUtcTicks);
             try
             {
-                if (candidate.ProcessId == Environment.ProcessId || serviceProcessIds.Contains(candidate.ProcessId))
+                if (candidate.ProcessId <= 4 ||
+                    candidate.ProcessId == Environment.ProcessId ||
+                    ProtectedProcessNames.Contains(candidate.Name) ||
+                    serviceProcessIds.Contains(candidate.ProcessId))
                 {
-                    failures.Add($"{candidate.Name}: SleepOS and Windows service processes are protected.");
+                    failures.Add($"{candidate.Name}: protected system or service process.");
                     continue;
                 }
 
-                using var process = Process.GetProcessById(candidate.ProcessId);
-                var startTimeTicks = process.StartTime.ToUniversalTime().Ticks;
-                if (process.HasExited ||
-                    !string.Equals(process.ProcessName, candidate.Name, StringComparison.OrdinalIgnoreCase) ||
-                    startTimeTicks != candidate.StartTimeUtcTicks ||
-                    !string.Equals(GetEligibleExecutablePath(process), candidate.ExecutablePath, StringComparison.OrdinalIgnoreCase))
-                {
-                    failures.Add($"{candidate.Name}: process changed or is no longer eligible.");
-                    continue;
-                }
-
-                var processHandle = OpenProcess(
+                using var handle = OpenVerifiedProcessHandle(
+                    candidate,
                     ProcessSetInformation | ProcessQueryLimitedInformation,
-                    false,
-                    candidate.ProcessId);
-                if (processHandle == IntPtr.Zero)
+                    serviceProcessIds,
+                    out var failureReason);
+                if (handle is null)
                 {
-                    failures.Add($"{candidate.Name}: Windows denied access to change the process efficiency policy.");
+                    failures.Add($"{candidate.Name}: {failureReason}");
                     continue;
                 }
 
-                try
+                var state = new ProcessPowerThrottlingState { Version = 1 };
+                if (!GetProcessInformation(handle, ProcessPowerThrottlingInformation, ref state, (uint)Marshal.SizeOf<ProcessPowerThrottlingState>()))
                 {
-                    var state = new ProcessPowerThrottlingState { Version = 1 };
-                    if (!GetProcessInformation(processHandle, ProcessPowerThrottlingInformation, ref state, (uint)Marshal.SizeOf<ProcessPowerThrottlingState>()))
-                    {
-                        failures.Add($"{candidate.Name}: Windows does not expose a restorable efficiency policy for this process.");
-                        continue;
-                    }
+                    failures.Add($"{candidate.Name}: {new Win32Exception(Marshal.GetLastWin32Error()).Message}");
+                    continue;
+                }
 
-                    var key = (candidate.ProcessId, startTimeTicks);
-                    ProcessPowerThrottlingState target;
-                    var hasPreviousState = false;
-                    lock (_powerStatesLock)
+                ProcessPowerThrottlingState target = state;
+                var hasPrevious = false;
+                lock (_powerStatesLock)
+                {
+                    if (enabled)
                     {
-                        if (enabled)
+                        var hadControl = (state.ControlMask & ExecutionSpeedThrottling) != 0;
+                        var hadState = (state.StateMask & ExecutionSpeedThrottling) != 0;
+                        _originalPowerStates.TryAdd(key, (candidate.Name, hadControl, hadState, DateTimeOffset.Now));
+                        target.ControlMask |= ExecutionSpeedThrottling;
+                        target.StateMask |= ExecutionSpeedThrottling;
+                    }
+                    else if (_originalPowerStates.TryGetValue(key, out var previous))
+                    {
+                        hasPrevious = true;
+                        if (previous.HadControl)
                         {
-                            _originalPowerStates.TryAdd(key, state);
-                            target = state;
                             target.ControlMask |= ExecutionSpeedThrottling;
-                            target.StateMask |= ExecutionSpeedThrottling;
-                        }
-                        else if (_originalPowerStates.TryGetValue(key, out var previousState))
-                        {
-                            target = previousState;
-                            hasPreviousState = true;
                         }
                         else
                         {
-                            failures.Add($"{candidate.Name}: no SleepOS efficiency policy is available to restore.");
-                            continue;
+                            target.ControlMask &= ~ExecutionSpeedThrottling;
+                        }
+
+                        if (previous.HadState)
+                        {
+                            target.StateMask |= ExecutionSpeedThrottling;
+                        }
+                        else
+                        {
+                            target.StateMask &= ~ExecutionSpeedThrottling;
                         }
                     }
-
-                    if (!SetProcessInformation(processHandle, ProcessPowerThrottlingInformation, ref target, (uint)Marshal.SizeOf<ProcessPowerThrottlingState>()))
+                    else
                     {
-                        failures.Add($"{candidate.Name}: Windows could not apply the efficiency policy.");
+                        failures.Add($"{candidate.Name}: no SleepOS efficiency policy is available to restore.");
                         continue;
                     }
+                }
 
-                    updated++;
-                    if (!enabled && hasPreviousState)
+                if (!SetProcessInformation(handle, ProcessPowerThrottlingInformation, ref target, (uint)Marshal.SizeOf<ProcessPowerThrottlingState>()))
+                {
+                    failures.Add($"{candidate.Name}: {new Win32Exception(Marshal.GetLastWin32Error()).Message}");
+                    continue;
+                }
+
+                updated++;
+                if (!enabled && hasPrevious)
+                {
+                    lock (_powerStatesLock)
                     {
-                        lock (_powerStatesLock)
-                        {
-                            _originalPowerStates.Remove(key);
-                        }
+                        _originalPowerStates.Remove(key);
                     }
                 }
-                finally
-                {
-                    CloseHandle(processHandle);
-                }
             }
-            catch (Win32Exception exception)
+            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or UnauthorizedAccessException or ArgumentException)
             {
-                failures.Add($"{candidate.Name}: {exception.Message}");
-            }
-            catch (InvalidOperationException)
-            {
-                failures.Add($"{candidate.Name}: process already exited.");
-            }
-            catch (UnauthorizedAccessException)
-            {
-                failures.Add($"{candidate.Name}: access denied.");
-            }
-            catch (ArgumentException)
-            {
-                failures.Add($"{candidate.Name}: process no longer exists.");
+                failures.Add($"{candidate.Name}: {ex.Message}");
             }
         }
 
@@ -747,7 +697,7 @@ public sealed class ProcessManagementService : IProcessManagementService
     [SupportedOSPlatform("windows")]
     public ProcessEfficiencyResult RestoreEfficiencyModes()
     {
-        KeyValuePair<(int ProcessId, long StartTimeTicks), ProcessPowerThrottlingState>[] states;
+        KeyValuePair<(int ProcessId, long StartTimeTicks), (string Name, bool HadControl, bool HadState, DateTimeOffset AppliedAt)>[] states;
         lock (_powerStatesLock)
         {
             states = _originalPowerStates.ToArray();
@@ -755,72 +705,50 @@ public sealed class ProcessManagementService : IProcessManagementService
 
         var restored = 0;
         var failures = new List<string>();
-        foreach (var (key, previousState) in states)
+        var serviceProcessIds = GetRunningServiceProcessIds();
+
+        foreach (var (key, prev) in states)
         {
             try
             {
-                using var process = Process.GetProcessById(key.ProcessId);
-                if (process.HasExited || process.StartTime.ToUniversalTime().Ticks != key.StartTimeTicks)
+                if (key.ProcessId == Environment.ProcessId || serviceProcessIds.Contains(key.ProcessId))
                 {
-                    lock (_powerStatesLock)
-                    {
-                        _originalPowerStates.Remove(key);
-                    }
-
+                    lock (_powerStatesLock) { _originalPowerStates.Remove(key); }
                     continue;
                 }
 
-                var processHandle = OpenProcess(
-                    ProcessSetInformation | ProcessQueryLimitedInformation,
-                    false,
-                    key.ProcessId);
-                if (processHandle == IntPtr.Zero)
+                using var handle = OpenVerifiedHandleByKey(key, ProcessSetInformation | ProcessQueryLimitedInformation, serviceProcessIds);
+                if (handle is null)
                 {
-                    failures.Add($"{process.ProcessName}: Windows denied access to restore its efficiency policy.");
+                    lock (_powerStatesLock) { _originalPowerStates.Remove(key); }
                     continue;
                 }
 
-                try
+                var current = new ProcessPowerThrottlingState { Version = 1 };
+                if (!GetProcessInformation(handle, ProcessPowerThrottlingInformation, ref current, (uint)Marshal.SizeOf<ProcessPowerThrottlingState>()))
                 {
-                    var target = previousState;
-                    if (!SetProcessInformation(processHandle, ProcessPowerThrottlingInformation, ref target, (uint)Marshal.SizeOf<ProcessPowerThrottlingState>()))
-                    {
-                        failures.Add($"{process.ProcessName}: Windows could not restore its previous efficiency policy.");
-                        continue;
-                    }
+                    failures.Add($"{prev.Name}: {new Win32Exception(Marshal.GetLastWin32Error()).Message}");
+                    continue;
+                }
 
-                    restored++;
-                    lock (_powerStatesLock)
-                    {
-                        _originalPowerStates.Remove(key);
-                    }
-                }
-                finally
+                if (prev.HadControl) current.ControlMask |= ExecutionSpeedThrottling;
+                else current.ControlMask &= ~ExecutionSpeedThrottling;
+
+                if (prev.HadState) current.StateMask |= ExecutionSpeedThrottling;
+                else current.StateMask &= ~ExecutionSpeedThrottling;
+
+                if (!SetProcessInformation(handle, ProcessPowerThrottlingInformation, ref current, (uint)Marshal.SizeOf<ProcessPowerThrottlingState>()))
                 {
-                    CloseHandle(processHandle);
+                    failures.Add($"{prev.Name}: {new Win32Exception(Marshal.GetLastWin32Error()).Message}");
+                    continue;
                 }
+
+                restored++;
+                lock (_powerStatesLock) { _originalPowerStates.Remove(key); }
             }
-            catch (ArgumentException)
+            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or UnauthorizedAccessException or ArgumentException)
             {
-                lock (_powerStatesLock)
-                {
-                    _originalPowerStates.Remove(key);
-                }
-            }
-            catch (Win32Exception exception)
-            {
-                failures.Add($"PID {key.ProcessId}: {exception.Message}");
-            }
-            catch (InvalidOperationException)
-            {
-                lock (_powerStatesLock)
-                {
-                    _originalPowerStates.Remove(key);
-                }
-            }
-            catch (UnauthorizedAccessException)
-            {
-                failures.Add($"PID {key.ProcessId}: access denied while restoring its efficiency policy.");
+                failures.Add($"{prev.Name}: {ex.Message}");
             }
         }
 
@@ -831,60 +759,60 @@ public sealed class ProcessManagementService : IProcessManagementService
     public ProcessPriorityResult SetPriority(IEnumerable<ManagedProcessCandidate> candidates, ProcessPriorityClass? priorityClass)
     {
         if (priorityClass is not null &&
-            priorityClass is not (ProcessPriorityClass.Normal or ProcessPriorityClass.BelowNormal))
+            priorityClass is not (ProcessPriorityClass.Idle or ProcessPriorityClass.BelowNormal or ProcessPriorityClass.Normal or ProcessPriorityClass.AboveNormal))
         {
-            throw new ArgumentOutOfRangeException(nameof(priorityClass), "SleepOS supports only Normal and BelowNormal process priorities.");
+            throw new ArgumentOutOfRangeException(nameof(priorityClass), "SleepOS blocks High and RealTime priorities for system stability.");
         }
 
         var updated = 0;
         var failures = new List<string>();
         var serviceProcessIds = GetRunningServiceProcessIds();
-        foreach (var candidate in candidates.DistinctBy(candidate => (candidate.ProcessId, candidate.StartTimeUtcTicks)))
+
+        foreach (var candidate in candidates.DistinctBy(c => (c.ProcessId, c.StartTimeUtcTicks)))
         {
             try
             {
-                if (candidate.ProcessId == Environment.ProcessId || serviceProcessIds.Contains(candidate.ProcessId))
+                if (candidate.ProcessId <= 4 ||
+                    candidate.ProcessId == Environment.ProcessId ||
+                    ProtectedProcessNames.Contains(candidate.Name) ||
+                    serviceProcessIds.Contains(candidate.ProcessId))
                 {
-                    failures.Add($"{candidate.Name}: SleepOS and Windows service processes are protected.");
+                    failures.Add($"{candidate.Name}: protected system or service process.");
+                    continue;
+                }
+
+                using var handle = OpenVerifiedProcessHandle(candidate, ProcessQueryLimitedInformation, serviceProcessIds, out var reason);
+                if (handle is null)
+                {
+                    failures.Add($"{candidate.Name}: {reason}");
                     continue;
                 }
 
                 using var process = Process.GetProcessById(candidate.ProcessId);
-                var startTimeTicks = process.StartTime.ToUniversalTime().Ticks;
-                if (process.HasExited ||
-                    !string.Equals(process.ProcessName, candidate.Name, StringComparison.OrdinalIgnoreCase) ||
-                    startTimeTicks != candidate.StartTimeUtcTicks ||
-                    !string.Equals(GetEligibleExecutablePath(process), candidate.ExecutablePath, StringComparison.OrdinalIgnoreCase))
-                {
-                    failures.Add($"{candidate.Name}: process changed or is no longer eligible.");
-                    continue;
-                }
-
-                var key = (candidate.ProcessId, startTimeTicks);
+                var key = (candidate.ProcessId, candidate.StartTimeUtcTicks);
                 if (priorityClass is null)
                 {
                     ProcessPriorityClass originalPriority;
                     lock (_powerStatesLock)
                     {
-                        if (!_originalPriorities.TryGetValue(key, out originalPriority))
+                        if (!_originalPriorities.TryGetValue(key, out var saved))
                         {
                             failures.Add($"{candidate.Name}: no SleepOS priority change is available to restore.");
                             continue;
                         }
+
+                        originalPriority = saved.OriginalPriority;
                     }
 
                     process.PriorityClass = originalPriority;
-                    lock (_powerStatesLock)
-                    {
-                        _originalPriorities.Remove(key);
-                    }
+                    lock (_powerStatesLock) { _originalPriorities.Remove(key); }
                 }
                 else
                 {
                     var currentPriority = process.PriorityClass;
                     lock (_powerStatesLock)
                     {
-                        _originalPriorities.TryAdd(key, currentPriority);
+                        _originalPriorities.TryAdd(key, (candidate.Name, currentPriority, priorityClass.Value, DateTimeOffset.Now));
                     }
 
                     process.PriorityClass = priorityClass.Value;
@@ -892,21 +820,9 @@ public sealed class ProcessManagementService : IProcessManagementService
 
                 updated++;
             }
-            catch (Win32Exception exception)
+            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or UnauthorizedAccessException or ArgumentException)
             {
-                failures.Add($"{candidate.Name}: {exception.Message}");
-            }
-            catch (InvalidOperationException)
-            {
-                failures.Add($"{candidate.Name}: process already exited.");
-            }
-            catch (UnauthorizedAccessException)
-            {
-                failures.Add($"{candidate.Name}: access denied.");
-            }
-            catch (ArgumentException)
-            {
-                failures.Add($"{candidate.Name}: process no longer exists.");
+                failures.Add($"{candidate.Name}: {ex.Message}");
             }
         }
 
@@ -916,7 +832,7 @@ public sealed class ProcessManagementService : IProcessManagementService
     [SupportedOSPlatform("windows")]
     public ProcessPriorityResult RestoreProcessPriorities()
     {
-        KeyValuePair<(int ProcessId, long StartTimeTicks), ProcessPriorityClass>[] priorities;
+        KeyValuePair<(int ProcessId, long StartTimeTicks), (string Name, ProcessPriorityClass OriginalPriority, ProcessPriorityClass AppliedPriority, DateTimeOffset AppliedAt)>[] priorities;
         lock (_powerStatesLock)
         {
             priorities = _originalPriorities.ToArray();
@@ -924,53 +840,423 @@ public sealed class ProcessManagementService : IProcessManagementService
 
         var restored = 0;
         var failures = new List<string>();
-        foreach (var (key, priority) in priorities)
+        var serviceProcessIds = GetRunningServiceProcessIds();
+
+        foreach (var (key, saved) in priorities)
         {
             try
             {
-                using var process = Process.GetProcessById(key.ProcessId);
-                if (process.HasExited || process.StartTime.ToUniversalTime().Ticks != key.StartTimeTicks)
+                if (key.ProcessId == Environment.ProcessId || serviceProcessIds.Contains(key.ProcessId))
                 {
-                    lock (_powerStatesLock)
-                    {
-                        _originalPriorities.Remove(key);
-                    }
-
+                    lock (_powerStatesLock) { _originalPriorities.Remove(key); }
                     continue;
                 }
 
-                process.PriorityClass = priority;
+                using var process = Process.GetProcessById(key.ProcessId);
+                if (process.HasExited || SafeGetStartTimeTicks(process) != key.StartTimeTicks)
+                {
+                    lock (_powerStatesLock) { _originalPriorities.Remove(key); }
+                    continue;
+                }
+
+                process.PriorityClass = saved.OriginalPriority;
                 restored++;
-                lock (_powerStatesLock)
-                {
-                    _originalPriorities.Remove(key);
-                }
+                lock (_powerStatesLock) { _originalPriorities.Remove(key); }
             }
-            catch (Win32Exception exception)
+            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
             {
-                failures.Add($"PID {key.ProcessId}: {exception.Message}");
+                lock (_powerStatesLock) { _originalPriorities.Remove(key); }
             }
-            catch (InvalidOperationException)
+            catch (Exception ex) when (ex is Win32Exception or UnauthorizedAccessException)
             {
-                lock (_powerStatesLock)
-                {
-                    _originalPriorities.Remove(key);
-                }
-            }
-            catch (UnauthorizedAccessException)
-            {
-                failures.Add($"PID {key.ProcessId}: access denied while restoring its priority.");
-            }
-            catch (ArgumentException)
-            {
-                lock (_powerStatesLock)
-                {
-                    _originalPriorities.Remove(key);
-                }
+                failures.Add($"{saved.Name}: {ex.Message}");
             }
         }
 
         return new ProcessPriorityResult(restored, failures);
+    }
+
+    public IReadOnlyList<RollbackEntry> GetActiveModifications()
+    {
+        var list = new List<RollbackEntry>();
+        lock (_powerStatesLock)
+        {
+            foreach (var (key, v) in _originalPowerStates)
+            {
+                list.Add(new RollbackEntry(
+                    $"eco:{key.ProcessId}:{key.StartTimeTicks}",
+                    "EcoQoS",
+                    v.Name,
+                    key.ProcessId,
+                    v.HadState ? "Enabled" : "Default",
+                    "EcoQoS Enabled",
+                    v.AppliedAt,
+                    $"PID {key.ProcessId} Windows Power Throttling"));
+            }
+
+            foreach (var (key, v) in _originalMemoryPriorities)
+            {
+                list.Add(new RollbackEntry(
+                    $"mem:{key.ProcessId}:{key.StartTimeTicks}",
+                    "MemoryPriority",
+                    v.Name,
+                    key.ProcessId,
+                    $"Level {v.OriginalPriority}",
+                    $"Level {v.AppliedPriority}",
+                    v.AppliedAt,
+                    $"PID {key.ProcessId} Memory Priority"));
+            }
+
+            foreach (var (key, v) in _originalPriorities)
+            {
+                list.Add(new RollbackEntry(
+                    $"prio:{key.ProcessId}:{key.StartTimeTicks}",
+                    "ProcessPriority",
+                    v.Name,
+                    key.ProcessId,
+                    v.OriginalPriority.ToString(),
+                    v.AppliedPriority.ToString(),
+                    v.AppliedAt,
+                    $"PID {key.ProcessId} CPU Priority"));
+            }
+        }
+
+        return list.OrderByDescending(e => e.AppliedAt).ToArray();
+    }
+
+    [SupportedOSPlatform("windows")]
+    public bool RestoreModification(string key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return false;
+        var parts = key.Split(':');
+        if (parts.Length != 3 || !int.TryParse(parts[1], out var pid) || !long.TryParse(parts[2], out var ticks))
+        {
+            return false;
+        }
+
+        var dictKey = (pid, ticks);
+        var serviceProcessIds = GetRunningServiceProcessIds();
+        if (parts[0] == "eco")
+        {
+            (string Name, bool HadControl, bool HadState, DateTimeOffset AppliedAt) saved;
+            lock (_powerStatesLock)
+            {
+                if (!_originalPowerStates.TryGetValue(dictKey, out saved)) return false;
+            }
+
+            using var handle = OpenVerifiedHandleByKey(dictKey, ProcessSetInformation | ProcessQueryLimitedInformation, serviceProcessIds);
+            if (handle is null)
+            {
+                lock (_powerStatesLock) { _originalPowerStates.Remove(dictKey); }
+                return false;
+            }
+
+            var current = new ProcessPowerThrottlingState { Version = 1 };
+            if (!GetProcessInformation(handle, ProcessPowerThrottlingInformation, ref current, (uint)Marshal.SizeOf<ProcessPowerThrottlingState>()))
+                return false;
+            if (saved.HadControl) current.ControlMask |= ExecutionSpeedThrottling; else current.ControlMask &= ~ExecutionSpeedThrottling;
+            if (saved.HadState) current.StateMask |= ExecutionSpeedThrottling; else current.StateMask &= ~ExecutionSpeedThrottling;
+            if (!SetProcessInformation(handle, ProcessPowerThrottlingInformation, ref current, (uint)Marshal.SizeOf<ProcessPowerThrottlingState>()))
+                return false;
+            lock (_powerStatesLock) { _originalPowerStates.Remove(dictKey); }
+            return true;
+        }
+
+        if (parts[0] == "mem")
+        {
+            (string Name, uint OriginalPriority, uint AppliedPriority, DateTimeOffset AppliedAt) saved;
+            lock (_powerStatesLock)
+            {
+                if (!_originalMemoryPriorities.TryGetValue(dictKey, out saved)) return false;
+            }
+
+            using var handle = OpenVerifiedHandleByKey(dictKey, ProcessSetInformation | ProcessQueryLimitedInformation, serviceProcessIds);
+            if (handle is null)
+            {
+                RemoveSavedMemoryPriority(dictKey);
+                return false;
+            }
+
+            var target = new ProcessMemoryPriorityInformation { MemoryPriority = saved.OriginalPriority };
+            if (!SetProcessInformation(handle, ProcessMemoryPriorityInformationClass, ref target, (uint)Marshal.SizeOf<ProcessMemoryPriorityInformation>()))
+                return false;
+            RemoveSavedMemoryPriority(dictKey);
+            return true;
+        }
+
+        if (parts[0] == "prio")
+        {
+            (string Name, ProcessPriorityClass OriginalPriority, ProcessPriorityClass AppliedPriority, DateTimeOffset AppliedAt) saved;
+            lock (_powerStatesLock)
+            {
+                if (!_originalPriorities.TryGetValue(dictKey, out saved)) return false;
+            }
+
+            try
+            {
+                using var proc = Process.GetProcessById(pid);
+                if (SafeGetStartTimeTicks(proc) == ticks)
+                {
+                    proc.PriorityClass = saved.OriginalPriority;
+                }
+
+                lock (_powerStatesLock) { _originalPriorities.Remove(dictKey); }
+                return true;
+            }
+            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or ArgumentException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    private SafeProcessHandle? OpenVerifiedProcessHandle(
+        ManagedProcessCandidate candidate,
+        uint accessMask,
+        HashSet<int> serviceProcessIds,
+        out string failureReason)
+    {
+        var handle = OpenProcess(accessMask, false, candidate.ProcessId);
+        if (handle.IsInvalid)
+        {
+            handle.Dispose();
+            failureReason = new Win32Exception(Marshal.GetLastWin32Error()).Message;
+            return null;
+        }
+
+        if (GetProcessId(handle) != (uint)candidate.ProcessId ||
+            candidate.ProcessId == Environment.ProcessId ||
+            serviceProcessIds.Contains(candidate.ProcessId))
+        {
+            handle.Dispose();
+            failureReason = "process is protected.";
+            return null;
+        }
+
+        if (IsProcessCritical(handle, out var isCritical) && isCritical)
+        {
+            handle.Dispose();
+            failureReason = "critical Windows process is protected.";
+            return null;
+        }
+
+        var actualStartTicks = GetHandleStartTimeTicks(handle);
+        if (actualStartTicks == 0 || actualStartTicks != candidate.StartTimeUtcTicks)
+        {
+            handle.Dispose();
+            failureReason = "process exited or PID was reused.";
+            return null;
+        }
+
+        var actualPath = QueryProcessImagePath(handle);
+        if (string.IsNullOrWhiteSpace(actualPath) ||
+            IsProtectedSystemPath(actualPath) ||
+            !string.Equals(actualPath, candidate.ExecutablePath, StringComparison.OrdinalIgnoreCase))
+        {
+            handle.Dispose();
+            failureReason = "process path changed or belongs to Windows.";
+            return null;
+        }
+
+        failureReason = string.Empty;
+        return handle;
+    }
+
+    private SafeProcessHandle? OpenVerifiedHandleByKey(
+        (int ProcessId, long StartTimeTicks) key,
+        uint accessMask,
+        HashSet<int> serviceProcessIds)
+    {
+        var handle = OpenProcess(accessMask, false, key.ProcessId);
+        if (handle.IsInvalid)
+        {
+            handle.Dispose();
+            return null;
+        }
+
+        if (GetProcessId(handle) != (uint)key.ProcessId ||
+            key.ProcessId == Environment.ProcessId ||
+            serviceProcessIds.Contains(key.ProcessId) ||
+            (IsProcessCritical(handle, out var isCritical) && isCritical))
+        {
+            handle.Dispose();
+            return null;
+        }
+
+        var actualTicks = GetHandleStartTimeTicks(handle);
+        if (actualTicks == 0 || actualTicks != key.StartTimeTicks)
+        {
+            handle.Dispose();
+            return null;
+        }
+
+        var actualPath = QueryProcessImagePath(handle);
+        if (string.IsNullOrWhiteSpace(actualPath) || IsProtectedSystemPath(actualPath))
+        {
+            handle.Dispose();
+            return null;
+        }
+
+        return handle;
+    }
+
+    private static (bool IsProtected, string Reason, string? CanonicalPath) EvaluateProtection(
+        Process process,
+        HashSet<int> serviceProcessIds,
+        int currentSessionId)
+    {
+        if (process.Id <= 4)
+            return (true, "Windows kernel/system process.", null);
+        if (process.Id == Environment.ProcessId)
+            return (true, "SleepOS application process.", null);
+        if (ProtectedProcessNames.Contains(process.ProcessName))
+            return (true, "Critical Windows system or security process.", null);
+        if (serviceProcessIds.Contains(process.Id))
+            return (true, "Hosts an active Windows service.", null);
+
+        try
+        {
+            if (process.SessionId != currentSessionId && process.SessionId == 0)
+                return (true, "Session 0 system process.", null);
+        }
+        catch { /* ignore */ }
+
+        string? fullPath = null;
+        try
+        {
+            fullPath = process.MainModule?.FileName;
+        }
+        catch { /* inaccessible */ }
+
+        if (string.IsNullOrWhiteSpace(fullPath))
+            return (true, "Protected or inaccessible executable path.", null);
+
+        try
+        {
+            var canonical = Path.GetFullPath(fullPath);
+            if (IsProtectedSystemPath(canonical))
+                return (true, "Located inside a protected Windows or Defender directory.", canonical);
+
+            return (false, string.Empty, canonical);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return (true, "Unresolvable executable path.", null);
+        }
+    }
+
+    private static bool IsProtectedSystemPath(string path)
+    {
+        var canonical = Path.GetFullPath(path);
+        var windowsDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        if (!string.IsNullOrWhiteSpace(windowsDir))
+        {
+            var winRoot = Path.GetFullPath(windowsDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            if (canonical.StartsWith(winRoot, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        var commonAppData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        if (!string.IsNullOrWhiteSpace(commonAppData))
+        {
+            var defenderRoot = Path.Combine(Path.GetFullPath(commonAppData), "Microsoft", "Windows Defender") + Path.DirectorySeparatorChar;
+            if (canonical.StartsWith(defenderRoot, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
+    }
+
+    private CachedFileMetadata GetCachedMetadata(string executablePath, string fallbackName)
+    {
+        if (string.IsNullOrWhiteSpace(executablePath) || !File.Exists(executablePath))
+        {
+            return new CachedFileMetadata(fallbackName, "Not listed in file metadata", string.Empty, false);
+        }
+
+        try
+        {
+            var ticks = File.GetLastWriteTimeUtc(executablePath).Ticks;
+            var key = (executablePath, ticks);
+            return _metadataCache.GetOrAdd(key, k =>
+            {
+                var info = FileVersionInfo.GetVersionInfo(k.Path);
+                var desc = FirstNonEmpty(info.ProductName, info.FileDescription, fallbackName);
+                var hasPub = !string.IsNullOrWhiteSpace(info.CompanyName);
+                var pub = hasPub ? info.CompanyName! : "Not listed in file metadata";
+                var ver = info.FileVersion ?? string.Empty;
+                return new CachedFileMetadata(desc, pub, ver, hasPub);
+            });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new CachedFileMetadata(fallbackName, "Not listed in file metadata", string.Empty, false);
+        }
+    }
+
+    private (bool HasEcoQoS, uint? MemoryPriority) ReadPolicyHints(int pid)
+    {
+        using var handle = OpenProcess(ProcessQueryLimitedInformation, false, pid);
+        if (handle.IsInvalid)
+        {
+            return (false, null);
+        }
+
+        var hasEco = false;
+        var powerState = new ProcessPowerThrottlingState { Version = 1 };
+        if (GetProcessInformation(handle, ProcessPowerThrottlingInformation, ref powerState, (uint)Marshal.SizeOf<ProcessPowerThrottlingState>()))
+        {
+            hasEco = (powerState.ControlMask & ExecutionSpeedThrottling) != 0 &&
+                     (powerState.StateMask & ExecutionSpeedThrottling) != 0;
+        }
+
+        uint? memPriority = null;
+        var memState = new ProcessMemoryPriorityInformation();
+        if (GetProcessInformation(handle, ProcessMemoryPriorityInformationClass, ref memState, (uint)Marshal.SizeOf<ProcessMemoryPriorityInformation>()))
+        {
+            memPriority = memState.MemoryPriority;
+        }
+
+        return (hasEco, memPriority);
+    }
+
+    private (double? ReadKb, double? WriteKb) GetDiskIoRates(Process process, long startTimeTicks)
+    {
+        try
+        {
+            if (!GetProcessIoCounters(process.Handle, out var counters))
+            {
+                return (null, null);
+            }
+
+            var now = DateTime.UtcNow;
+            var key = (process.Id, startTimeTicks);
+            lock (_cpuSamplesLock)
+            {
+                if (_ioSamples.TryGetValue(key, out var prev) && now > prev.SampledAt)
+                {
+                    var elapsed = (now - prev.SampledAt).TotalSeconds;
+                    var rDelta = counters.ReadTransferCount >= prev.ReadBytes ? counters.ReadTransferCount - prev.ReadBytes : 0;
+                    var wDelta = counters.WriteTransferCount >= prev.WriteBytes ? counters.WriteTransferCount - prev.WriteBytes : 0;
+                    _ioSamples[key] = (counters.ReadTransferCount, counters.WriteTransferCount, now);
+                    if (elapsed > 0.05)
+                    {
+                        return (Math.Round(rDelta / 1024d / elapsed, 1), Math.Round(wDelta / 1024d / elapsed, 1));
+                    }
+
+                    return (null, null);
+                }
+
+                _ioSamples[key] = (counters.ReadTransferCount, counters.WriteTransferCount, now);
+                return (null, null);
+            }
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or UnauthorizedAccessException)
+        {
+            return (null, null);
+        }
     }
 
     private double? GetCpuUsage(Process process, long startTimeTicks)
@@ -984,7 +1270,7 @@ public sealed class ProcessManagementService : IProcessManagementService
                 now > previous.SampledAt)
             {
                 var elapsed = (now - previous.SampledAt).TotalMilliseconds;
-                var cpuMilliseconds = (cpuTime - previous.CpuTime).TotalMilliseconds;
+                var cpuMilliseconds = Math.Max(0, (cpuTime - previous.CpuTime).TotalMilliseconds);
                 _cpuSamples[process.Id] = (startTimeTicks, cpuTime, now);
                 return Math.Clamp(cpuMilliseconds / elapsed / Environment.ProcessorCount * 100d, 0d, 100d);
             }
@@ -996,10 +1282,7 @@ public sealed class ProcessManagementService : IProcessManagementService
 
     private void RemoveSavedMemoryPriority((int ProcessId, long StartTimeTicks) key)
     {
-        lock (_powerStatesLock)
-        {
-            _originalMemoryPriorities.Remove(key);
-        }
+        lock (_powerStatesLock) { _originalMemoryPriorities.Remove(key); }
     }
 
     private TimeSpan GetInactiveDuration(int processId, long startTimeTicks, bool isForeground)
@@ -1033,94 +1316,212 @@ public sealed class ProcessManagementService : IProcessManagementService
                 : unchecked((int)processId);
     }
 
-    private static string GetPriority(Process process)
+    private static long SafeGetStartTimeTicks(Process process)
     {
-        try
-        {
-            return process.PriorityClass.ToString();
-        }
-        catch (Win32Exception)
-        {
-            return "Unavailable";
-        }
-        catch (InvalidOperationException)
-        {
-            return "Unavailable";
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return "Unavailable";
-        }
+        try { return process.StartTime.ToUniversalTime().Ticks; }
+        catch { return 0; }
     }
 
-    private static HashSet<int> GetRunningServiceProcessIds()
+    private static int SafeGetThreadCount(Process process)
+    {
+        try { return process.Threads.Count; }
+        catch { return 0; }
+    }
+
+    private static int SafeGetHandleCount(Process process)
+    {
+        try { return process.HandleCount; }
+        catch { return 0; }
+    }
+
+    private static string GetPriority(Process process)
+    {
+        try { return process.PriorityClass.ToString(); }
+        catch { return "Unavailable"; }
+    }
+
+    private HashSet<int> GetRunningServiceProcessIds()
     {
         if (!OperatingSystem.IsWindows())
         {
-            return new HashSet<int>();
+            return [];
+        }
+
+        lock (_serviceCacheLock)
+        {
+            if (DateTime.UtcNow < _serviceCacheExpiresUtc && _cachedServicePids.Count > 0)
+            {
+                return _cachedServicePids;
+            }
+        }
+
+        if (TryEnumerateServicePidsViaScm(out var scmPids))
+        {
+            lock (_serviceCacheLock)
+            {
+                _cachedServicePids = scmPids;
+                _serviceCacheExpiresUtc = DateTime.UtcNow.AddSeconds(5);
+            }
+
+            return scmPids;
         }
 
         try
         {
-            using var searcher = new ManagementObjectSearcher(
-                "SELECT ProcessId FROM Win32_Service WHERE State = 'Running'");
+            using var searcher = new ManagementObjectSearcher("SELECT ProcessId FROM Win32_Service WHERE ProcessId > 0");
             using var services = searcher.Get();
             var processIds = new HashSet<int>();
             foreach (ManagementObject service in services)
             {
                 using (service)
                 {
-                    if (service["ProcessId"] is uint processId && processId > 0)
+                    if (service["ProcessId"] is uint pid && pid > 0 && pid <= int.MaxValue)
                     {
-                        processIds.Add((int)processId);
+                        processIds.Add((int)pid);
                     }
                 }
+            }
+
+            lock (_serviceCacheLock)
+            {
+                _cachedServicePids = processIds;
+                _serviceCacheExpiresUtc = DateTime.UtcNow.AddSeconds(5);
             }
 
             return processIds;
         }
         catch (ManagementException exception)
         {
+            // Fail closed: never allow process actions if service PIDs cannot be verified.
             throw new InvalidOperationException("Windows could not verify running service processes.", exception);
         }
     }
 
-    private static string? GetEligibleExecutablePath(Process process)
+    private static bool TryEnumerateServicePidsViaScm(out HashSet<int> pids)
     {
-        if (process.Id == Environment.ProcessId || ProtectedProcessNames.Contains(process.ProcessName))
+        pids = [];
+        var scm = OpenSCManagerW(null, null, ScManagerEnumerateService);
+        if (scm == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        try
+        {
+            uint bytesNeeded = 0;
+            uint servicesReturned = 0;
+            uint resumeHandle = 0;
+
+            EnumServicesStatusExW(scm, ScEnumProcessInfo, ServiceWin32, ServiceStateAll, IntPtr.Zero, 0,
+                out bytesNeeded, out servicesReturned, ref resumeHandle, null);
+
+            if (bytesNeeded == 0 && Marshal.GetLastWin32Error() != ErrorMoreData)
+            {
+                return false;
+            }
+
+            var buffer = Marshal.AllocHGlobal((int)bytesNeeded);
+            try
+            {
+                resumeHandle = 0;
+                if (!EnumServicesStatusExW(scm, ScEnumProcessInfo, ServiceWin32, ServiceStateAll, buffer, bytesNeeded,
+                        out _, out servicesReturned, ref resumeHandle, null))
+                {
+                    return false;
+                }
+
+                var structSize = Marshal.SizeOf<EnumServiceStatusProcess>();
+                for (var i = 0; i < servicesReturned; i++)
+                {
+                    var itemPtr = IntPtr.Add(buffer, i * structSize);
+                    var item = Marshal.PtrToStructure<EnumServiceStatusProcess>(itemPtr);
+                    if (item.ServiceStatusProcess.dwProcessId > 0 && item.ServiceStatusProcess.dwProcessId <= int.MaxValue)
+                    {
+                        pids.Add((int)item.ServiceStatusProcess.dwProcessId);
+                    }
+                }
+
+                return true;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+        finally
+        {
+            CloseServiceHandle(scm);
+        }
+    }
+
+    private static long GetHandleStartTimeTicks(SafeProcessHandle handle)
+    {
+        if (!GetProcessTimes(handle, out var creationTime, out _, out _, out _))
+        {
+            return 0;
+        }
+
+        var fileTime = ((long)(uint)creationTime.dwHighDateTime << 32) | (uint)creationTime.dwLowDateTime;
+        return DateTime.FromFileTimeUtc(fileTime).Ticks;
+    }
+
+    private static string? QueryProcessImagePath(SafeProcessHandle handle)
+    {
+        var capacity = 1024;
+        var sb = new StringBuilder(capacity);
+        var size = (uint)capacity;
+        if (!QueryFullProcessImageNameW(handle, 0, sb, ref size))
         {
             return null;
         }
 
-        var executablePath = process.MainModule?.FileName;
-        if (string.IsNullOrWhiteSpace(executablePath))
-        {
-            return null;
-        }
-
-        var fullPath = Path.GetFullPath(executablePath);
-        var windowsDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
-        if (string.IsNullOrWhiteSpace(windowsDirectory))
-        {
-            return null;
-        }
-
-        var windowsRoot = Path.GetFullPath(windowsDirectory)
-            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-            + Path.DirectorySeparatorChar;
-        return fullPath.StartsWith(windowsRoot, StringComparison.OrdinalIgnoreCase) ? null : fullPath;
+        var raw = sb.ToString(0, (int)size);
+        return string.IsNullOrWhiteSpace(raw) ? null : Path.GetFullPath(raw);
     }
 
     private static string FirstNonEmpty(params string?[] values) =>
-        values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value)) ?? "No file description available";
+        values.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v)) ?? "No file description available";
+
+    private sealed record CachedFileMetadata(string ProductDescription, string Publisher, string FileVersion, bool HasPublisherMetadata);
 
     [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern IntPtr OpenProcess(uint desiredAccess, [MarshalAs(UnmanagedType.Bool)] bool inheritHandle, int processId);
+    private static extern SafeProcessHandle OpenProcess(uint desiredAccess, [MarshalAs(UnmanagedType.Bool)] bool inheritHandle, int processId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint GetProcessId(SafeProcessHandle process);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsProcessCritical(SafeProcessHandle hProcess, [MarshalAs(UnmanagedType.Bool)] out bool critical);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetProcessTimes(
+        SafeProcessHandle hProcess,
+        out System.Runtime.InteropServices.ComTypes.FILETIME lpCreationTime,
+        out System.Runtime.InteropServices.ComTypes.FILETIME lpExitTime,
+        out System.Runtime.InteropServices.ComTypes.FILETIME lpKernelTime,
+        out System.Runtime.InteropServices.ComTypes.FILETIME lpUserTime);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryFullProcessImageNameW(SafeProcessHandle hProcess, uint dwFlags, StringBuilder lpExeName, ref uint lpdwSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool TerminateProcess(SafeProcessHandle hProcess, uint uExitCode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint WaitForSingleObject(SafeProcessHandle hHandle, uint dwMilliseconds);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetProcessIoCounters(IntPtr hProcess, out IoCounters lpIoCounters);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetProcessInformation(
-        IntPtr process,
+        SafeProcessHandle process,
         int processInformationClass,
         ref ProcessPowerThrottlingState processInformation,
         uint processInformationSize);
@@ -1128,7 +1529,7 @@ public sealed class ProcessManagementService : IProcessManagementService
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetProcessInformation(
-        IntPtr process,
+        SafeProcessHandle process,
         int processInformationClass,
         ref ProcessMemoryPriorityInformation processInformation,
         uint processInformationSize);
@@ -1136,7 +1537,7 @@ public sealed class ProcessManagementService : IProcessManagementService
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetProcessInformation(
-        IntPtr process,
+        SafeProcessHandle process,
         int processInformationClass,
         ref ProcessPowerThrottlingState processInformation,
         uint processInformationSize);
@@ -1144,18 +1545,41 @@ public sealed class ProcessManagementService : IProcessManagementService
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetProcessInformation(
-        IntPtr process,
+        SafeProcessHandle process,
         int processInformationClass,
         ref ProcessMemoryPriorityInformation processInformation,
         uint processInformationSize);
 
     [DllImport("psapi.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool EmptyWorkingSet(IntPtr process);
+    private static extern bool EmptyWorkingSet(SafeProcessHandle process);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr OpenSCManagerW(string? lpMachineName, string? lpDatabaseName, uint dwDesiredAccess);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool CloseHandle(IntPtr handle);
+    private static extern bool EnumServicesStatusExW(
+        IntPtr hSCManager,
+        int infoLevel,
+        uint dwServiceType,
+        uint dwServiceState,
+        IntPtr lpServices,
+        uint cbBufSize,
+        out uint pcbBytesNeeded,
+        out uint lpServicesReturned,
+        ref uint lpResumeHandle,
+        string? pszGroupName);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseServiceHandle(IntPtr hSCObject);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct ProcessPowerThrottlingState
@@ -1171,11 +1595,38 @@ public sealed class ProcessManagementService : IProcessManagementService
         public uint MemoryPriority;
     }
 
-    [DllImport("user32.dll")]
-    private static extern IntPtr GetForegroundWindow();
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IoCounters
+    {
+        public ulong ReadOperationCount;
+        public ulong WriteOperationCount;
+        public ulong OtherOperationCount;
+        public ulong ReadTransferCount;
+        public ulong WriteTransferCount;
+        public ulong OtherTransferCount;
+    }
 
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct EnumServiceStatusProcess
+    {
+        public IntPtr lpServiceName;
+        public IntPtr lpDisplayName;
+        public ServiceStatusProcess ServiceStatusProcess;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ServiceStatusProcess
+    {
+        public uint dwServiceType;
+        public uint dwCurrentState;
+        public uint dwControlsAccepted;
+        public uint dwWin32ExitCode;
+        public uint dwServiceSpecificExitCode;
+        public uint dwCheckPoint;
+        public uint dwWaitHint;
+        public uint dwProcessId;
+        public uint dwServiceFlags;
+    }
 }
 
 public sealed class DesktopShortcutCandidate
@@ -1184,8 +1635,9 @@ public sealed class DesktopShortcutCandidate
     public string ShortcutPath { get; init; } = string.Empty;
     public string TargetPath { get; init; } = string.Empty;
     public string Arguments { get; init; } = string.Empty;
+    public string WorkingDirectory { get; init; } = string.Empty;
     public long LastWriteTimeUtcTicks { get; init; }
-    public bool IsSelected { get; set; } = true;
+    public bool IsSelected { get; set; }
 }
 
 public sealed record DesktopShortcutScanResult(
@@ -1202,16 +1654,31 @@ public static class DesktopShortcutRules
             .Where(shortcut =>
                 !string.IsNullOrWhiteSpace(shortcut.ShortcutPath) &&
                 !string.IsNullOrWhiteSpace(shortcut.TargetPath))
-            .GroupBy(shortcut => shortcut.TargetPath, StringComparer.OrdinalIgnoreCase)
+            .GroupBy(shortcut => (
+                Target: shortcut.TargetPath,
+                Args: shortcut.Arguments.Trim(),
+                WorkDir: shortcut.WorkingDirectory.Trim()),
+                new ShortcutTupleComparer())
             .Where(group => group.Count() > 1)
             .SelectMany(group => group
-                .GroupBy(shortcut => shortcut.Arguments.Trim(), StringComparer.Ordinal)
-                .Where(argumentGroup => argumentGroup.Count() > 1)
-                .SelectMany(argumentGroup => argumentGroup
-                    .OrderBy(shortcut => shortcut.ShortcutPath, StringComparer.OrdinalIgnoreCase)
-                    .Skip(1)))
+                .OrderBy(shortcut => shortcut.ShortcutPath, StringComparer.OrdinalIgnoreCase)
+                .Skip(1))
             .OrderBy(shortcut => shortcut.Name, StringComparer.OrdinalIgnoreCase)
             .ToArray();
+
+    private sealed class ShortcutTupleComparer : IEqualityComparer<(string Target, string Args, string WorkDir)>
+    {
+        public bool Equals((string Target, string Args, string WorkDir) x, (string Target, string Args, string WorkDir) y) =>
+            string.Equals(x.Target, y.Target, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(x.Args, y.Args, StringComparison.Ordinal) &&
+            string.Equals(x.WorkDir, y.WorkDir, StringComparison.OrdinalIgnoreCase);
+
+        public int GetHashCode((string Target, string Args, string WorkDir) obj) =>
+            HashCode.Combine(
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Target),
+                StringComparer.Ordinal.GetHashCode(obj.Args),
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.WorkDir));
+    }
 }
 
 public interface IDesktopShortcutService
@@ -1227,25 +1694,29 @@ public sealed class DesktopShortcutService : IDesktopShortcutService
     {
         var shortcuts = new List<DesktopShortcutCandidate>();
         var warnings = new List<string>();
-        var desktopFolders = new[]
-        {
-            Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
-            Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory)
-        }.Where(path => !string.IsNullOrWhiteSpace(path)).Distinct(StringComparer.OrdinalIgnoreCase);
+        var desktopFolders = GetDesktopFolders();
 
         foreach (var folder in desktopFolders)
         {
-            if (!Directory.Exists(folder))
-            {
-                continue;
-            }
+            if (!Directory.Exists(folder)) continue;
 
             try
             {
+                if ((File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0)
+                {
+                    warnings.Add($"Skipped reparse point folder: {folder}");
+                    continue;
+                }
+
                 foreach (var shortcutPath in Directory.EnumerateFiles(folder, "*.lnk", System.IO.SearchOption.TopDirectoryOnly))
                 {
                     try
                     {
+                        if ((File.GetAttributes(shortcutPath) & FileAttributes.ReparsePoint) != 0)
+                        {
+                            continue;
+                        }
+
                         var details = ReadShortcut(shortcutPath);
                         if (!string.IsNullOrWhiteSpace(details.TargetPath))
                         {
@@ -1255,7 +1726,9 @@ public sealed class DesktopShortcutService : IDesktopShortcutService
                                 ShortcutPath = shortcutPath,
                                 TargetPath = ResolveTargetPath(shortcutPath, details.TargetPath),
                                 Arguments = details.Arguments,
-                                LastWriteTimeUtcTicks = File.GetLastWriteTimeUtc(shortcutPath).Ticks
+                                WorkingDirectory = details.WorkingDirectory,
+                                LastWriteTimeUtcTicks = File.GetLastWriteTimeUtc(shortcutPath).Ticks,
+                                IsSelected = false
                             });
                         }
                     }
@@ -1274,7 +1747,6 @@ public sealed class DesktopShortcutService : IDesktopShortcutService
         }
 
         var duplicates = DesktopShortcutRules.FindDuplicateCandidates(shortcuts);
-
         return new DesktopShortcutScanResult(duplicates, warnings);
     }
 
@@ -1282,11 +1754,23 @@ public sealed class DesktopShortcutService : IDesktopShortcutService
     {
         var removed = 0;
         var failures = new List<string>();
-        foreach (var candidate in candidates.Where(candidate => candidate.IsSelected).DistinctBy(candidate => candidate.ShortcutPath))
+        var allowedFolders = GetDesktopFolders().ToArray();
+
+        foreach (var candidate in candidates
+                     .Where(c => c.IsSelected)
+                     .DistinctBy(c => c.ShortcutPath, StringComparer.OrdinalIgnoreCase))
         {
             try
             {
+                if (!CleanupPathSafety.IsPathInsideAllowedRoot(candidate.ShortcutPath, allowedFolders) ||
+                    !candidate.ShortcutPath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+                {
+                    failures.Add($"{candidate.Name}: shortcut path is outside Desktop directories.");
+                    continue;
+                }
+
                 if (!File.Exists(candidate.ShortcutPath) ||
+                    (File.GetAttributes(candidate.ShortcutPath) & FileAttributes.ReparsePoint) != 0 ||
                     File.GetLastWriteTimeUtc(candidate.ShortcutPath).Ticks != candidate.LastWriteTimeUtcTicks)
                 {
                     failures.Add($"{candidate.Name}: shortcut changed since the scan; scan again before removing it.");
@@ -1294,10 +1778,7 @@ public sealed class DesktopShortcutService : IDesktopShortcutService
                 }
 
                 var details = ReadShortcut(candidate.ShortcutPath);
-                if (!string.Equals(
-                        ResolveTargetPath(candidate.ShortcutPath, details.TargetPath),
-                        candidate.TargetPath,
-                        StringComparison.OrdinalIgnoreCase) ||
+                if (!string.Equals(ResolveTargetPath(candidate.ShortcutPath, details.TargetPath), candidate.TargetPath, StringComparison.OrdinalIgnoreCase) ||
                     !string.Equals(details.Arguments.Trim(), candidate.Arguments.Trim(), StringComparison.Ordinal))
                 {
                     failures.Add($"{candidate.Name}: shortcut changed since the scan; scan again before removing it.");
@@ -1319,6 +1800,13 @@ public sealed class DesktopShortcutService : IDesktopShortcutService
 
         return new DesktopShortcutCleanupResult(removed, failures);
     }
+
+    private static IEnumerable<string> GetDesktopFolders() =>
+        new[]
+        {
+            Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory)
+        }.Where(path => !string.IsNullOrWhiteSpace(path)).Distinct(StringComparer.OrdinalIgnoreCase);
 
     private static string ResolveTargetPath(string shortcutPath, string targetPath)
     {
@@ -1342,21 +1830,15 @@ public sealed class DesktopShortcutService : IDesktopShortcutService
             dynamic shortcutObject = shortcut;
             return new ShortcutDetails(
                 (string?)shortcutObject.TargetPath ?? string.Empty,
-                (string?)shortcutObject.Arguments ?? string.Empty);
+                (string?)shortcutObject.Arguments ?? string.Empty,
+                (string?)shortcutObject.WorkingDirectory ?? string.Empty);
         }
         finally
         {
-            if (shortcut is not null && Marshal.IsComObject(shortcut))
-            {
-                Marshal.FinalReleaseComObject(shortcut);
-            }
-
-            if (shell is not null && Marshal.IsComObject(shell))
-            {
-                Marshal.FinalReleaseComObject(shell);
-            }
+            if (shortcut is not null && Marshal.IsComObject(shortcut)) Marshal.FinalReleaseComObject(shortcut);
+            if (shell is not null && Marshal.IsComObject(shell)) Marshal.FinalReleaseComObject(shell);
         }
     }
 
-    private sealed record ShortcutDetails(string TargetPath, string Arguments);
+    private sealed record ShortcutDetails(string TargetPath, string Arguments, string WorkingDirectory);
 }

@@ -8,19 +8,102 @@ public interface ITemporaryFilesCleanupService
     CleanupSummary Clean();
 }
 
+public static class CleanupPathSafety
+{
+    public static bool IsPathInsideAllowedRoot(string candidatePath, IEnumerable<string> allowedRoots)
+    {
+        if (string.IsNullOrWhiteSpace(candidatePath))
+        {
+            return false;
+        }
+
+        string fullCandidate;
+        try
+        {
+            fullCandidate = Path.GetFullPath(candidatePath);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+
+        foreach (var root in allowedRoots)
+        {
+            if (string.IsNullOrWhiteSpace(root))
+            {
+                continue;
+            }
+
+            string fullRoot;
+            try
+            {
+                fullRoot = Path.GetFullPath(root)
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                    + Path.DirectorySeparatorChar;
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                continue;
+            }
+
+            if (fullCandidate.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static bool IsProtectedSystemOrRootDirectory(string directoryPath)
+    {
+        if (string.IsNullOrWhiteSpace(directoryPath))
+        {
+            return true;
+        }
+
+        var full = Path.GetFullPath(directoryPath)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var root = Path.GetPathRoot(full)?
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (string.Equals(full, root, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var windowsDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var profileDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var docsDir = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+        return string.Equals(full, windowsDir, StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(full, profileDir, StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(full, docsDir, StringComparison.OrdinalIgnoreCase);
+    }
+}
+
 public sealed class TemporaryFilesCleanupService : ITemporaryFilesCleanupService
 {
-    private static readonly TimeSpan MinimumAge = TimeSpan.FromDays(30);
+    private readonly int _minimumAgeDays;
     private readonly string _temporaryDirectory;
 
     public TemporaryFilesCleanupService()
-        : this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Temp"))
+        : this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Temp"), 30)
     {
     }
 
-    public TemporaryFilesCleanupService(string temporaryDirectory)
+    public TemporaryFilesCleanupService(string temporaryDirectory, int minimumAgeDays = 30)
     {
-        _temporaryDirectory = Path.GetFullPath(temporaryDirectory);
+        var resolved = Path.GetFullPath(temporaryDirectory);
+        if (CleanupPathSafety.IsProtectedSystemOrRootDirectory(resolved))
+        {
+            throw new ArgumentException("Temporary cleanup cannot target a drive root or user/system root directory.", nameof(temporaryDirectory));
+        }
+
+        _temporaryDirectory = resolved;
+        _minimumAgeDays = Math.Clamp(minimumAgeDays, 1, 365);
     }
 
     public CleanupSummary Scan()
@@ -34,12 +117,22 @@ public sealed class TemporaryFilesCleanupService : ITemporaryFilesCleanupService
         var (files, skippedItems) = FindCandidates();
         long deletedBytes = 0;
         var deletedFiles = 0;
+        var cutoff = DateTime.UtcNow - TimeSpan.FromDays(_minimumAgeDays);
 
         foreach (var file in files)
         {
             try
             {
-                if (!File.Exists(file.Path))
+                if (!CleanupPathSafety.IsPathInsideAllowedRoot(file.Path, [_temporaryDirectory]) ||
+                    !File.Exists(file.Path) ||
+                    HasReparsePointInChain(file.Path, _temporaryDirectory))
+                {
+                    skippedItems++;
+                    continue;
+                }
+
+                var info = new FileInfo(file.Path);
+                if (info.LastWriteTimeUtc >= cutoff)
                 {
                     skippedItems++;
                     continue;
@@ -49,11 +142,7 @@ public sealed class TemporaryFilesCleanupService : ITemporaryFilesCleanupService
                 deletedBytes += file.Bytes;
                 deletedFiles++;
             }
-            catch (IOException)
-            {
-                skippedItems++;
-            }
-            catch (UnauthorizedAccessException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 skippedItems++;
             }
@@ -78,33 +167,24 @@ public sealed class TemporaryFilesCleanupService : ITemporaryFilesCleanupService
                 return (files, 1);
             }
         }
-        catch (IOException)
-        {
-            return (files, 1);
-        }
-        catch (UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return (files, 1);
         }
 
-        var cutoff = DateTime.UtcNow - MinimumAge;
+        var cutoff = DateTime.UtcNow - TimeSpan.FromDays(_minimumAgeDays);
         var pendingDirectories = new Stack<string>();
         pendingDirectories.Push(_temporaryDirectory);
 
         while (pendingDirectories.Count > 0)
         {
             var currentDirectory = pendingDirectories.Pop();
-            string[] entries;
+            IEnumerable<string> entries;
             try
             {
-                entries = Directory.GetFileSystemEntries(currentDirectory);
+                entries = Directory.EnumerateFileSystemEntries(currentDirectory);
             }
-            catch (IOException)
-            {
-                skippedItems++;
-                continue;
-            }
-            catch (UnauthorizedAccessException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 skippedItems++;
                 continue;
@@ -117,6 +197,7 @@ public sealed class TemporaryFilesCleanupService : ITemporaryFilesCleanupService
                     var attributes = File.GetAttributes(entry);
                     if ((attributes & FileAttributes.ReparsePoint) != 0)
                     {
+                        skippedItems++;
                         continue;
                     }
 
@@ -132,11 +213,7 @@ public sealed class TemporaryFilesCleanupService : ITemporaryFilesCleanupService
                         files.Add(new CandidateFile(entry, fileInfo.Length));
                     }
                 }
-                catch (IOException)
-                {
-                    skippedItems++;
-                }
-                catch (UnauthorizedAccessException)
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     skippedItems++;
                 }
@@ -144,6 +221,28 @@ public sealed class TemporaryFilesCleanupService : ITemporaryFilesCleanupService
         }
 
         return (files, skippedItems);
+    }
+
+    internal static bool HasReparsePointInChain(string filePath, string stopRoot)
+    {
+        var fullRoot = Path.GetFullPath(stopRoot).TrimEnd(Path.DirectorySeparatorChar);
+        var current = Path.GetFullPath(filePath);
+        while (!string.IsNullOrEmpty(current) && current.Length >= fullRoot.Length)
+        {
+            if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+            {
+                return true;
+            }
+
+            if (string.Equals(current.TrimEnd(Path.DirectorySeparatorChar), fullRoot, StringComparison.OrdinalIgnoreCase))
+            {
+                break;
+            }
+
+            current = Path.GetDirectoryName(current);
+        }
+
+        return false;
     }
 
     private sealed record CandidateFile(string Path, long Bytes);

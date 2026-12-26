@@ -53,7 +53,7 @@ public interface INetworkDiagnosticsService
 public sealed class NetworkDiagnosticsService : INetworkDiagnosticsService
 {
     private const int ProbeCount = 5;
-    private const int TimeoutMilliseconds = 1_000;
+    private static readonly TimeSpan ProbeTimeout = TimeSpan.FromMilliseconds(1_000);
     private static readonly TimeSpan ProbeInterval = TimeSpan.FromMilliseconds(150);
 
     public NetworkAdapterScanResult GetAdapters()
@@ -99,6 +99,10 @@ public sealed class NetworkDiagnosticsService : INetworkDiagnosticsService
                 {
                     warnings.Add($"{adapter.Name}: {exception.Message}");
                 }
+                catch (PlatformNotSupportedException exception)
+                {
+                    warnings.Add($"{adapter.Name}: {exception.Message}");
+                }
             }
         }
         catch (NetworkInformationException exception)
@@ -126,13 +130,19 @@ public sealed class NetworkDiagnosticsService : INetworkDiagnosticsService
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                var reply = await ping.SendPingAsync(normalizedTarget, TimeoutMilliseconds).ConfigureAwait(false);
+                var reply = await ping
+                    .SendPingAsync(normalizedTarget, ProbeTimeout, cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
                 var received = reply.Status == IPStatus.Success;
                 samples.Add(new NetworkPingSample(
                     sequence,
                     received,
                     received ? reply.RoundtripTime : null,
                     reply.Status.ToString()));
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
             }
             catch (PingException exception)
             {
